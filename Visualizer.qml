@@ -18,6 +18,8 @@ Canvas {
   property color fg: "white"
   property int fpsCap: 30
   property bool live: false
+  property bool paused: false            // hidden (fullscreen / lock): no frames at all
+  Behavior on main { ColorAnimation { duration: 700; easing.type: Easing.InOutQuad } }
 
   renderStrategy: Canvas.Cooperative
   renderTarget: Canvas.FramebufferObject
@@ -117,7 +119,7 @@ Canvas {
 
   FrameAnimation {
     id: frameDriver
-    running: viz.visible && (viz.live || viz.energy > 0.004 || viz.jump > 0.001 || viz.ripples.length > 0)
+    running: viz.visible && !viz.paused && (viz.live || viz.energy > 0.004 || viz.jump > 0.001 || viz.ripples.length > 0)
     onTriggered: {
       if (frameTime <= 0 || frameTime > 0.5) return
       viz.acc += frameTime

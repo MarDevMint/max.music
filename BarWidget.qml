@@ -39,7 +39,30 @@ BarWidget {
 
   readonly property color fg: bar ? bar.barForeground : Color.foreground
   readonly property color barBg: bar && bar.barBackground !== undefined ? bar.barBackground : (bar && bar.background !== undefined ? bar.background : Color.background)
-  readonly property color waveColor: svc && svc.colorMode === "text" ? fg : Color.accent
+  readonly property color baseColor: svc && svc.colorMode === "text" ? fg : Color.accent
+  readonly property color waveColor: svc && svc.albumColor && svc.artColorValid
+    ? readable(svc.artColor, barBg) : baseColor
+
+  // WCAG-ish contrast fix: walk the cover colour's lightness away from the
+  // bar background until it reads (>= 3:1), keeping its hue and saturation.
+  function lum(c) {
+    function ch(v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+    return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b)
+  }
+  function contrast(a, b) {
+    var la = lum(a), lb = lum(b)
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+  }
+  function readable(c, bg) {
+    var h = c.hslHue < 0 ? 0 : c.hslHue, sat = c.hslSaturation, l = c.hslLightness
+    var darker = lum(bg) > 0.35
+    var out = Qt.hsla(h, sat, l, 1)
+    for (var i = 0; i < 16 && contrast(out, bg) < 3; i++) {
+      l = Math.max(0, Math.min(1, l + (darker ? -0.05 : 0.05)))
+      out = Qt.hsla(h, sat, l, 1)
+    }
+    return out
+  }
 
   property bool popupOpen: false
   property string tab: "waves"
@@ -114,7 +137,8 @@ BarWidget {
       main: root.waveColor
       fg: root.fg
       fpsCap: root.svc ? root.svc.fpsCap : 30
-      live: !!(root.svc && (root.svc.audible || root.svc.isPlaying))
+      live: !!(root.svc && (root.svc.audible || root.svc.isPlaying)) && !(root.svc && root.svc.hiddenPause)
+      paused: !!(root.svc && root.svc.hiddenPause)
     }
 
     Art { visible: root.artPos === "right" && root.artReady }
@@ -231,6 +255,17 @@ BarWidget {
         target: root
         function onLyricLineChanged() { swap.restart() }
       }
+    }
+
+    // Sleep timer armed: a small moon.
+    Text {
+      visible: !!(root.svc && root.svc.sleepActive)
+      anchors.verticalCenter: parent.verticalCenter
+      text: "\u{F0594}"
+      textFormat: Text.PlainText
+      color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.6)
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: Style.font.bodySmall
     }
   }
 

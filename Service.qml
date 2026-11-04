@@ -4,6 +4,8 @@ import Quickshell.Io
 import Quickshell.Services.Mpris
 import Quickshell.Services.UPower
 import Quickshell.Wayland
+import Quickshell.Hyprland
+import Quickshell.Services.Pipewire
 import "Lyrics.js" as Lyrics
 
 // max.music service — one per shell, shared by every bar surface.
@@ -48,6 +50,10 @@ Item {
   property bool saverOnBattery: false      // automatic when unplugged
   property bool hideTitle: false           // title-only placeholder becomes a glyph
   property string source: "auto"           // auto | player:<identity> | webapp:<appId>
+  property bool albumColor: false          // tint waves with the cover's colour
+  property bool pauseWhenHidden: true      // stop drawing under fullscreen / lock
+  property real sleepAt: 0                 // epoch ms; 0 = off
+  property bool sleepEndOfTrack: false     // pause when the current track ends
   property real offset: 0                  // lyrics timing (s), LyricsView edits it
 
   readonly property bool onBattery: {
@@ -84,6 +90,9 @@ Item {
       if (typeof st.saverOnBattery === "boolean") saverOnBattery = st.saverOnBattery
       if (typeof st.hideTitle === "boolean") hideTitle = st.hideTitle
       if (typeof st.source === "string" && st.source.length) source = st.source
+      if (typeof st.albumColor === "boolean") albumColor = st.albumColor
+      if (typeof st.pauseWhenHidden === "boolean") pauseWhenHidden = st.pauseWhenHidden
+      if (Number(st.sleepAt) > Date.now()) sleepAt = Number(st.sleepAt)
       if (st.offset !== undefined && isFinite(Number(st.offset))) offset = Number(st.offset)
     } catch (e) {}
     stateLoaded = true
@@ -106,6 +115,8 @@ Item {
       fpsCap: root.fpsCap, colorMode: root.colorMode,
       batterySaver: root.batterySaver, saverOnBattery: root.saverOnBattery,
       hideTitle: root.hideTitle, source: root.source,
+      albumColor: root.albumColor, pauseWhenHidden: root.pauseWhenHidden,
+      sleepAt: root.sleepAt,
       offset: root.offset
     }, null, 2) + "\n")
   }
@@ -306,7 +317,7 @@ Item {
 
   // CPU: cava only exists while it can be seen and something is playing.
   // A grace period keeps pause/skip from bouncing the process.
-  readonly property bool cavaWanted: visualizerEnabled && !saver && isPlaying
+  readonly property bool cavaWanted: visualizerEnabled && !saver && isPlaying && !hiddenPause
   property bool cavaActive: false
   onCavaWantedChanged: {
     if (cavaWanted) { cavaStopGrace.stop(); if (!cavaActive) { cavaActive = true; startCava() } }
@@ -532,6 +543,8 @@ Item {
   }
 
   onTrackKeyChanged: {
+    // "End of track" mid-fade and the player already moved on: sleep now.
+    if (sleepEndOfTrack && fadeFrom >= 0) goToSleep()
     serial++
     record = null
     errorText = ""
@@ -641,12 +654,151 @@ Item {
   Artwork {
     id: artwork
     url: root.artUrl
-    active: root.panelOpen || (root.albumArt !== "off" && !root.saver)
+    active: root.panelOpen || ((root.albumArt !== "off" || root.albumColor) && !root.saver)
   }
   readonly property string artSource: artwork.source
 
   // ================================================================= IPC ==
   // omarchy-shell max.music <fn>
+
+
+  // ======================================================= hidden pause ==
+  // Nothing to look at -> nothing to compute: a fullscreen window on the
+  // focused workspace (games, video, the screensaver) or a locked session
+  // stops cava and the canvas. hasFullscreen is pushed by Hyprland; the lock
+  // is polled (5 s) only while the waves would otherwise be running.
+  readonly property bool fullscreenActive: !!(Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.hasFullscreen)
+  property bool screenLocked: false
+  readonly property bool hiddenPause: pauseWhenHidden && (fullscreenActive || screenLocked)
+
+  Timer {
+    interval: 5000
+    repeat: true
+    triggeredOnStart: true
+    running: root.pauseWhenHidden && root.visualizerEnabled && !root.saver && root.isPlaying
+    onTriggered: if (!lockProbe.running) lockProbe.running = true
+    onRunningChanged: if (!running) root.screenLocked = false
+  }
+  Process {
+    id: lockProbe
+    command: ["omarchy-shell", "lock", "isLocked"]
+    stdout: StdioCollector { onStreamFinished: root.screenLocked = text.trim() === "true" }
+  }
+
+  // ======================================================== album colour ==
+  // Dominant colour of the cover (ImageMagick, once per track, only while the
+  // toggle is on). Scored by pixel count x saturation, skipping near-white /
+  // near-black. The widget fixes contrast against the bar background.
+  property color artColor: "transparent"
+  property bool artColorValid: false
+  readonly property string artPath: {
+    var src = String(artSource || "")
+    return src.indexOf("file://") === 0 ? decodeURIComponent(src.substring(7)) : (src.indexOf("/") === 0 ? src : "")
+  }
+  onArtPathChanged: refreshArtColor()
+  onAlbumColorChanged: refreshArtColor()
+
+  function refreshArtColor() {
+    colorProc.running = false
+    if (!albumColor || !artPath) { artColorValid = false; return }
+    colorProc.command = ["magick", artPath, "-resize", "48x48", "-colors", "8", "-format", "%c", "histogram:info:-"]
+    Qt.callLater(function() { colorProc.running = true })
+  }
+
+  function pickArtColor(out) {
+    var best = null, bestScore = -1
+    var lines = String(out || "").split("\n")
+    for (var i = 0; i < lines.length; i++) {
+      var m = /^\s*(\d+):.*#([0-9A-Fa-f]{6})/.exec(lines[i])
+      if (!m) continue
+      var n = Number(m[1]), hex = m[2]
+      var r = parseInt(hex.substr(0, 2), 16) / 255, g = parseInt(hex.substr(2, 2), 16) / 255, b = parseInt(hex.substr(4, 2), 16) / 255
+      var mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2
+      var sat = mx === mn ? 0 : (mx - mn) / (1 - Math.abs(2 * l - 1))
+      if (l < 0.08 || l > 0.93) continue
+      var score = n * (0.15 + sat * sat)
+      if (score > bestScore) { bestScore = score; best = Qt.rgba(r, g, b, 1) }
+    }
+    if (best) { artColor = best; artColorValid = true } else artColorValid = false
+  }
+
+  Process {
+    id: colorProc
+    stdout: StdioCollector { onStreamFinished: root.pickArtColor(text) }
+  }
+
+  // ========================================================= sleep timer ==
+  // Pause after N minutes (or at the end of the current track). The last 20 s
+  // fade the default output down, then playback pauses and the volume is put
+  // back exactly where it was.
+  readonly property var sink: Pipewire.defaultAudioSink
+  PwObjectTracker { objects: root.sink ? [root.sink] : [] }
+  property real fadeFrom: -1
+  property real now: Date.now()
+  readonly property real sleepRemaining: sleepAt > 0 ? Math.max(0, sleepAt - now) : 0
+  readonly property bool sleepActive: sleepAt > 0 || sleepEndOfTrack
+  readonly property real fadeMs: 20000
+
+  property string sleepChoice: "off"   // which button the panel shows as active
+
+  function setSleep(minutes) {
+    cancelFade()
+    sleepChoice = minutes > 0 ? String(minutes) : "off"
+    sleepEndOfTrack = false
+    sleepAt = minutes > 0 ? Date.now() + minutes * 60000 : 0
+    now = Date.now()
+    saveState()
+  }
+  function setSleepEndOfTrack() {
+    cancelFade()
+    sleepChoice = "end"
+    sleepAt = 0
+    sleepEndOfTrack = true
+    saveState()
+  }
+  function cancelFade() {
+    if (fadeFrom >= 0 && sink && sink.audio) sink.audio.volume = fadeFrom
+    fadeFrom = -1
+  }
+
+  function goToSleep() {
+    for (var i = 0; i < players.length; i++) {
+      var p = players[i]
+      if (p && !isProxy(p) && p.isPlaying && p.canPause) p.pause()
+    }
+    // Restore the volume once the pause has landed.
+    restoreVolume.restart()
+    sleepAt = 0
+    sleepEndOfTrack = false
+    sleepChoice = "off"
+    saveState()
+  }
+
+  Timer {
+    // 1 s normally, 100 ms while fading.
+    interval: root.fadeFrom >= 0 ? 100 : 1000
+    repeat: true
+    running: root.sleepActive
+    onTriggered: {
+      root.now = Date.now()
+      var left = root.sleepAt > 0 ? root.sleepAt - root.now : -1
+      if (root.sleepEndOfTrack && root.activePlayer && root.trackLength > 0) {
+        root.activePlayer.positionChanged()
+        left = (root.trackLength - root.position) * 1000
+      }
+      if (left < 0 && !root.sleepEndOfTrack) return
+      if (left <= root.fadeMs && root.isPlaying && root.sink && root.sink.audio) {
+        if (root.fadeFrom < 0) root.fadeFrom = root.sink.audio.volume
+        root.sink.audio.volume = root.fadeFrom * Math.max(0, left / root.fadeMs)
+      }
+      if (left <= 250) root.goToSleep()
+    }
+  }
+  Timer {
+    id: restoreVolume
+    interval: 600
+    onTriggered: root.cancelFade()
+  }
 
   signal panelRequested(string tab)   // "" = close
 
@@ -680,13 +832,14 @@ Item {
 
     function openPanel(tab: string): string { root.panelRequested(tab === "lyrics" ? "lyrics" : "waves"); return "ok" }
     function closePanel(): string { root.panelRequested(""); return "ok" }
+    function sleep(minutes: int): string { root.setSleep(minutes); return minutes > 0 ? "sleeping in " + minutes + " min" : "off" }
     function demo(seconds: int): string { root.demoT = 0; root.demoUntil = Date.now() + Math.max(1, Math.min(60, seconds)) * 1000; return "ok" }
 
     // omarchy-shell max.music setOption albumArt '"left"'   (value is JSON)
     function setOption(key: string, json: string): string {
       var allowed = ["mode", "visualizerEnabled", "beatEnabled", "beatSensitivity", "lyricsEnabled",
                      "albumArt", "vizWidth", "lyricsWidth", "fpsCap", "colorMode",
-                     "batterySaver", "saverOnBattery", "offset", "hideTitle", "source"]
+                     "batterySaver", "saverOnBattery", "offset", "hideTitle", "source", "albumColor", "pauseWhenHidden"]
       if (allowed.indexOf(key) === -1) return "unknown option"
       try { root.set(key, JSON.parse(json)) } catch (e) { return "bad json" }
       return "ok"
@@ -702,6 +855,9 @@ Item {
       return JSON.stringify({
         player: root.activePlayer ? String(root.activePlayer.identity || "") : "",
         source: root.source, sourceStatus: root.sourceStatus,
+        hidden: root.hiddenPause, fullscreen: root.fullscreenActive, locked: root.screenLocked,
+        albumColor: root.albumColor, artColor: root.artColorValid ? String(root.artColor) : "",
+        sleepIn: Math.round(root.sleepRemaining / 1000), sleepEndOfTrack: root.sleepEndOfTrack,
         sources: root.availableSources.map(function(o) { return o.value }),
         playing: root.isPlaying, audible: root.audible,
         cava: cavaProc.running, saver: root.saver, onBattery: root.onBattery,

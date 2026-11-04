@@ -199,10 +199,35 @@ Item {
           onToggled: if (root.svc) root.svc.toggleLyrics()
         }
         ToggleRow {
+          label: "Album colors"
+          hint: "Tint the waves with the cover's colour."
+          checked: !!(root.svc && root.svc.albumColor)
+          onToggled: root.set("albumColor", !root.svc.albumColor)
+        }
+        ToggleRow {
+          label: "Pause when hidden"
+          hint: "No drawing under fullscreen or lock."
+          checked: !!(root.svc && root.svc.pauseWhenHidden)
+          onToggled: root.set("pauseWhenHidden", !root.svc.pauseWhenHidden)
+        }
+        ToggleRow {
           label: "Performance when unplugged"
           hint: root.svc && root.svc.onBattery ? "On battery now." : "On AC power now."
           checked: !!(root.svc && root.svc.saverOnBattery)
           onToggled: root.set("saverOnBattery", !root.svc.saverOnBattery)
+        }
+
+        Row {
+          spacing: Style.space(8)
+          RowLabel { text: "Frame rate" }
+          ButtonGroup {
+            foreground: root.foreground
+            accent: root.accent
+            fontSize: Style.font.bodySmall
+            options: [ { value: "30", label: "Eco \u00b7 30" }, { value: "60", label: "Smooth \u00b7 60" } ]
+            value: String(root.svc ? root.svc.fpsCap : 30)
+            onChanged: function(v) { root.set("fpsCap", Number(v)) }
+          }
         }
       }
 
@@ -311,15 +336,40 @@ Item {
           onChanged: function(v) { root.moveTo(v) }
         }
 
-        Label { text: "FRAME RATE" }
+        Label { text: "SLEEP TIMER" }
         ButtonGroup {
           foreground: root.foreground
           accent: root.accent
           fontSize: Style.font.bodySmall
-          options: [ { value: "30", label: "Eco \u00b7 30" }, { value: "60", label: "Smooth \u00b7 60" } ]
-          value: String(root.svc ? root.svc.fpsCap : 30)
-          onChanged: function(v) { root.set("fpsCap", Number(v)) }
+          options: [
+            { value: "off", label: "Off" },
+            { value: "15", label: "15m" },
+            { value: "30", label: "30m" },
+            { value: "60", label: "1h" },
+            { value: "end", label: "End of song", tooltip: "Pause when this track ends" }
+          ]
+          value: root.svc ? root.svc.sleepChoice : "off"
+          onChanged: function(v) {
+            if (!root.svc) return
+            if (v === "end") root.svc.setSleepEndOfTrack()
+            else root.svc.setSleep(v === "off" ? 0 : Number(v))
+          }
         }
+        Text {
+          visible: !!(root.svc && root.svc.sleepActive)
+          textFormat: Text.PlainText
+          text: {
+            if (!root.svc) return ""
+            if (root.svc.sleepEndOfTrack) return "Pausing at the end of this song, with a 20 s fade."
+            var t = Math.ceil(root.svc.sleepRemaining / 1000)
+            var m = Math.floor(t / 60), sec = t % 60
+            return "Pausing in " + m + ":" + (sec < 10 ? "0" : "") + sec + " · fades out the last 20 s"
+          }
+          color: root.accent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+
       }
     }
   }

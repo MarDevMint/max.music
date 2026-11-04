@@ -20,6 +20,13 @@ for the plugins it is built from.
   a browser **web app** (e.g. Spotify PWA). Browsers share one MPRIS player
   across tabs, so a pinned web app is only followed while the browser's track
   matches the web app window title — another tab (YouTube) can't hijack it.
+- **Album colors** (toggle): waves take the cover's dominant colour
+  (ImageMagick, once per track), contrast-corrected against the bar.
+- **Pause when hidden** (toggle, on): fullscreen window or locked screen ->
+  cava and the canvas stop completely.
+- **Sleep timer**: 15 / 30 / 60 min or *end of song*; the last 20 s fade the
+  output volume down, then playback pauses and the volume is restored. A small
+  moon shows in the bar while armed.
 - **Hide title**: in title-only mode show a music glyph instead (default off).
 - **Beatjump**: kick/808 onset detection on the low bands; the waves jump and
   land with a bounce. Soft / Normal / Hard sensitivity.
@@ -49,6 +56,7 @@ omarchy-shell max.music nextMode
 omarchy-shell max.music toggleLyrics | toggleBeat | toggleVisualizer | toggleSaver
 omarchy-shell max.music setOption vizWidth 120       # value is JSON
 omarchy-shell max.music setOption source '"webapp:brave-open.spotify.com__-Default"'
+omarchy-shell max.music sleep 30                 # minutes, 0 = off
 omarchy-shell max.music demo 8            # preview effects silently (synthetic 120 BPM)
 omarchy-shell max.music status
 ```
@@ -57,7 +65,7 @@ Note: cava listens to the whole output mix; source pinning decides the
 track, lyrics, artwork and controls.
 
 ## Install
-Requires `cava` and `/usr/bin/python3`.
+Requires `cava`, `/usr/bin/python3` and ImageMagick (`magick`, for album colors).
 
 ```sh
 omarchy pkg add cava
