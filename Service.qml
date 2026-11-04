@@ -1,0 +1,559 @@
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import Quickshell.Services.Mpris
+import Quickshell.Services.UPower
+import "Lyrics.js" as Lyrics
+
+// max.music service — one per shell, shared by every bar surface.
+//
+//  * cava        : audio bands from the default output's MONITOR (what you
+//                  hear), never a microphone. Started only while something
+//                  plays and the visualizer is on; stopped in battery saver.
+//  * beatjump    : onset detection on the low bands -> beat(strength).
+//  * MPRIS       : active player, transport.
+//  * lyrics      : LRCLIB lookups through bin/lrclib, only when the bar line
+//                  or the lyrics tab actually needs them.
+//  * artwork     : album art through bin/artwork, only when shown.
+//  * settings    : persisted in ~/.local/state/max-music/state.json (NOT
+//                  shell.json: writing that reloads the plugin).
+//
+// Credits (MIT): cava handling adapted from twodogsdave/omarchy-cava-widget;
+// lyrics/artwork helpers, Lyrics.js and the lyrics flow from
+// crmne/omarchy-lyrics; effects from Clifford-Baidoo/Omarchy-music-flow.
+// See CREDITS.md.
+Item {
+  id: root
+
+  property var shell: null
+  property var manifest: null
+
+  // ============================================================ settings ==
+
+  readonly property var modes: ["wave", "bars", "dots", "particles", "pulse", "mirror"]
+  readonly property var sensitivities: ["soft", "normal", "hard"]
+
+  property string mode: "wave"
+  property bool visualizerEnabled: true    // on/off trigger for the waves
+  property bool beatEnabled: true
+  property string beatSensitivity: "normal"
+  property bool lyricsEnabled: true        // current line inline in the bar
+  property string albumArt: "off"          // off | left | right
+  property int vizWidth: 84
+  property int lyricsWidth: 260
+  property int fpsCap: 30                  // 30 (eco) | 60 (smooth)
+  property string colorMode: "accent"      // accent | text
+  property bool batterySaver: false        // manual
+  property bool saverOnBattery: false      // automatic when unplugged
+  property real offset: 0                  // lyrics timing (s), LyricsView edits it
+
+  readonly property bool onBattery: {
+    if (typeof UPower.onBattery === "boolean") return UPower.onBattery
+    var d = UPower.displayDevice
+    return !!d && d.state === UPowerDeviceState.Discharging
+  }
+  // Effective saver: manual, or automatic on battery.
+  readonly property bool saver: batterySaver || (saverOnBattery && onBattery)
+
+  readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/max-music"
+  property bool stateLoaded: false
+
+  function clampInt(v, lo, hi, fallback) {
+    var n = Math.round(Number(v))
+    return isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback
+  }
+
+  function loadState(raw) {
+    try {
+      var st = JSON.parse(String(raw || "{}"))
+      if (modes.indexOf(st.mode) !== -1) mode = st.mode
+      if (typeof st.visualizer === "boolean") visualizerEnabled = st.visualizer
+      if (typeof st.beat === "boolean") beatEnabled = st.beat
+      if (sensitivities.indexOf(st.beatSensitivity) !== -1) beatSensitivity = st.beatSensitivity
+      if (typeof st.lyrics === "boolean") lyricsEnabled = st.lyrics
+      if (["off", "left", "right"].indexOf(st.albumArt) !== -1) albumArt = st.albumArt
+      if (st.vizWidth !== undefined) vizWidth = clampInt(st.vizWidth, 40, 240, 84)
+      if (st.lyricsWidth !== undefined) lyricsWidth = clampInt(st.lyricsWidth, 120, 600, 260)
+      if (st.fpsCap === 30 || st.fpsCap === 60) fpsCap = st.fpsCap
+      if (st.colorMode === "accent" || st.colorMode === "text") colorMode = st.colorMode
+      if (typeof st.batterySaver === "boolean") batterySaver = st.batterySaver
+      if (typeof st.saverOnBattery === "boolean") saverOnBattery = st.saverOnBattery
+      if (st.offset !== undefined && isFinite(Number(st.offset))) offset = Number(st.offset)
+    } catch (e) {}
+    stateLoaded = true
+  }
+
+  function saveState() {
+    if (!stateLoaded) return
+    saveDebounce.restart()
+  }
+
+  // Sliders fire many changes per second; write once they settle.
+  Timer {
+    id: saveDebounce
+    interval: 400
+    onTriggered: stateFile.setText(JSON.stringify({
+      mode: root.mode, visualizer: root.visualizerEnabled,
+      beat: root.beatEnabled, beatSensitivity: root.beatSensitivity,
+      lyrics: root.lyricsEnabled, albumArt: root.albumArt,
+      vizWidth: root.vizWidth, lyricsWidth: root.lyricsWidth,
+      fpsCap: root.fpsCap, colorMode: root.colorMode,
+      batterySaver: root.batterySaver, saverOnBattery: root.saverOnBattery,
+      offset: root.offset
+    }, null, 2) + "\n")
+  }
+
+  // One setter for the panel: set("vizWidth", 120) etc.
+  function set(key, value) {
+    if (root[key] === value) return
+    root[key] = value
+    saveState()
+  }
+
+  function toggleLyrics() { set("lyricsEnabled", !lyricsEnabled) }
+  function toggleBeat() { set("beatEnabled", !beatEnabled) }
+  function toggleVisualizer() { set("visualizerEnabled", !visualizerEnabled) }
+  function toggleSaver() { set("batterySaver", !batterySaver) }
+  function cycleMode() { set("mode", modes[(modes.indexOf(mode) + 1) % modes.length]) }
+
+  onOffsetChanged: saveState()
+
+  Process {
+    running: true
+    command: ["mkdir", "-p", root.stateDir]
+  }
+
+  FileView {
+    id: stateFile
+    path: root.stateDir + "/state.json"
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+    onLoaded: root.loadState(text())
+    onLoadFailed: root.stateLoaded = true
+  }
+
+  // =============================================================== MPRIS ==
+
+  readonly property var players: Mpris.players ? Mpris.players.values : []
+  readonly property var activePlayer: choosePlayer()
+  readonly property var player: activePlayer
+  readonly property bool hasMedia: activePlayer !== null && title !== ""
+  readonly property bool isPlaying: !!(activePlayer && activePlayer.isPlaying)
+  readonly property string title: activePlayer ? String(activePlayer.trackTitle || "") : ""
+  readonly property string artist: activePlayer ? String(activePlayer.trackArtist || "") : ""
+  readonly property string album: activePlayer ? String(activePlayer.trackAlbum || "") : ""
+  readonly property string artUrl: activePlayer ? String(activePlayer.trackArtUrl || "") : ""
+
+  function isProxy(p) {
+    return String(p.dbusName || "").toLowerCase().indexOf("playerctld") !== -1
+      || String(p.desktopEntry || "").toLowerCase() === "playerctld"
+  }
+
+  function choosePlayer() {
+    var fallback = null
+    for (var i = 0; i < players.length; i++) {
+      var p = players[i]
+      if (!p || isProxy(p) || !p.trackTitle) continue
+      if (p.playbackState === MprisPlaybackState.Stopped) continue
+      if (p.isPlaying) return p
+      if (!fallback) fallback = p
+    }
+    return fallback
+  }
+
+  function togglePlaying() { if (activePlayer && activePlayer.canTogglePlaying) activePlayer.togglePlaying() }
+  function next() { if (activePlayer && activePlayer.canGoNext) activePlayer.next() }
+  function previous() { if (activePlayer && activePlayer.canGoPrevious) activePlayer.previous() }
+
+  // ================================================================ cava ==
+
+  readonly property string runtimeDir: {
+    var dir = Quickshell.env("XDG_RUNTIME_DIR")
+    if (dir && dir.length) return dir + "/max-music"
+    return "/tmp/max-music-" + (Quickshell.env("USER") || "user")
+  }
+  readonly property string configPath: runtimeDir + "/cava.conf"
+
+  readonly property int bands: 24
+  readonly property int cavaFps: fpsCap >= 60 ? 50 : 30
+  property var levels: []
+  property bool audible: false
+  property bool cavaAvailable: false
+  property bool expectStop: false
+  readonly property real silenceThreshold: 0.03
+
+  // CPU: cava only exists while it can be seen and something is playing.
+  // A grace period keeps pause/skip from bouncing the process.
+  readonly property bool cavaWanted: visualizerEnabled && !saver && isPlaying
+  property bool cavaActive: false
+  onCavaWantedChanged: {
+    if (cavaWanted) { cavaStopGrace.stop(); if (!cavaActive) { cavaActive = true; startCava() } }
+    else cavaStopGrace.restart()
+  }
+  onCavaFpsChanged: if (cavaActive) startCava()
+
+  Timer {
+    id: cavaStopGrace
+    interval: 4000
+    onTriggered: if (!root.cavaWanted) root.stopCava()
+  }
+
+  function cavaConfig() {
+    return "[general]\n"
+      + "framerate = " + cavaFps + "\n"
+      + "bars = " + bands + "\n"
+      + "autosens = 1\n"
+      + "sensitivity = 100\n"
+      + "lower_cutoff_freq = 50\n"
+      + "higher_cutoff_freq = 12000\n"
+      + "sleep_timer = 3\n"
+      + "\n[output]\n"
+      + "method = raw\n"
+      + "raw_target = /dev/stdout\n"
+      + "data_format = ascii\n"
+      + "ascii_max_range = 1000\n"
+      + "bar_delimiter = 59\n"
+      + "frame_delimiter = 10\n"
+      + "channels = mono\n"
+      + "\n[smoothing]\n"
+      + "monstercat = 0\n"
+      + "waves = 0\n"
+      // 25 keeps kick transients for beatjump; 70 smeared them away.
+      + "noise_reduction = 25\n"
+  }
+
+  function parseFrame(line) {
+    var parts = String(line).split(";")
+    var next = []
+    var loud = false
+    for (var i = 0; i < parts.length; i++) {
+      if (parts[i] === "") continue
+      var n = Number(parts[i])
+      var level = isFinite(n) ? Math.max(0, Math.min(1, n / 1000)) : 0
+      next.push(level)
+      if (level >= silenceThreshold) loud = true
+    }
+    if (!next.length) return
+    levels = next
+    detectBeat(next)
+    if (loud) {
+      audible = true
+      silenceTimer.restart()
+    }
+  }
+
+  function startCava() {
+    expectStop = cavaProc.running
+    if (cavaProc.running) cavaProc.running = false
+    writeConfig.command = [
+      "/usr/bin/python3", "-c",
+      "import pathlib, sys; p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(sys.argv[2])",
+      configPath, cavaConfig()
+    ]
+    writeConfig.running = true
+  }
+
+  function stopCava() {
+    cavaActive = false
+    backoff.stop()
+    expectStop = cavaProc.running
+    cavaProc.running = false
+    levels = []
+    audible = false
+  }
+
+  Timer {
+    id: silenceTimer
+    interval: 600
+    onTriggered: {
+      root.audible = false
+      root.levels = []
+    }
+  }
+
+  Timer {
+    id: backoff
+    interval: 1000
+    onTriggered: if (root.cavaActive && !cavaProc.running) root.startCava()
+  }
+
+  Process {
+    id: writeConfig
+    onExited: function(code) {
+      if (!root.cavaActive) return
+      if (code !== 0) { backoff.restart(); return }
+      cavaProc.running = true
+    }
+  }
+
+  Process {
+    id: cavaProc
+    command: ["cava", "-p", root.configPath]
+    stdout: SplitParser { onRead: function(line) { root.parseFrame(line) } }
+    onRunningChanged: if (running) {
+      root.cavaAvailable = true
+      backoff.interval = 1000
+    }
+    onExited: {
+      root.audible = false
+      if (root.expectStop || !root.cavaActive) { root.expectStop = false; return }
+      root.cavaAvailable = false
+      backoff.interval = Math.min(8000, Math.max(1000, backoff.interval * 2))
+      backoff.restart()
+    }
+  }
+
+  Component.onCompleted: if (cavaWanted) { cavaActive = true; startCava() }
+  Component.onDestruction: {
+    cavaActive = false
+    expectStop = true
+    cavaProc.running = false
+  }
+
+  // ============================================================ beatjump ==
+  // A beat fires when the low bands (kick / 808) jump clearly above their own
+  // running average AND rise fast vs. the last 3 frames, with a refractory gap
+  // so one hit = one jump. Calibrated on recorded cava output: a ~133 BPM
+  // track gave a steady 425-500 ms grid at "normal".
+
+  signal beat(real strength)
+  property int beatCount: 0
+  property real bassAvg: 0
+  property var bassHist: []
+  property real lastBeatMs: 0
+  readonly property int beatBands: 4
+  readonly property real beatRatio: beatSensitivity === "soft" ? 1.45 : (beatSensitivity === "hard" ? 1.18 : 1.3)
+  readonly property real beatMinRise: beatSensitivity === "soft" ? 0.05 : (beatSensitivity === "hard" ? 0.025 : 0.035)
+  readonly property real beatMinBass: 0.05
+  readonly property int beatGapMs: 170
+
+  function detectBeat(frame) {
+    var nb = Math.min(beatBands, frame.length)
+    var b = 0
+    for (var i = 0; i < nb; i++) b += frame[i]
+    b = nb ? b / nb : 0
+    var floor = bassHist.length ? Math.min.apply(Math, bassHist) : b
+    var now = Date.now()
+    var isBeat = beatEnabled
+      && b > beatMinBass
+      && b > bassAvg * beatRatio
+      && b - floor > beatMinRise
+      && now - lastBeatMs > beatGapMs
+    bassAvg = bassAvg * 0.95 + b * 0.05
+    var h = bassHist.slice(-2)
+    h.push(b)
+    bassHist = h
+    if (isBeat) {
+      lastBeatMs = now
+      beatCount++
+      beat(Math.max(0.45, Math.min(1, (b / Math.max(0.02, bassAvg) - 1) * 0.9)))
+    }
+  }
+
+  // ============================================================== lyrics ==
+  // API mirrors crmne.lyrics' service so LyricsView.qml works unchanged.
+
+  // Panel tabs register what they need while open.
+  property bool panelOpen: false
+  property bool lyricsTabOpen: false
+  readonly property bool inlineLyrics: lyricsEnabled && !saver
+  readonly property bool lyricsWanted: inlineLyrics || lyricsTabOpen
+
+  readonly property string helperPath: {
+    var url = String(Qt.resolvedUrl("bin/lrclib"))
+    return url.indexOf("file://") === 0 ? url.substring(7) : url
+  }
+  readonly property string python: "/usr/bin/python3"
+  readonly property int maxOutputBytes: 2 * 1024 * 1024
+
+  readonly property bool positionAvailable: !!(activePlayer && activePlayer.positionSupported)
+  readonly property real trackLength: activePlayer && activePlayer.lengthSupported ? Number(activePlayer.length || 0) : 0
+  readonly property real position: activePlayer ? Number(activePlayer.position || 0) : 0
+
+  // Quickshell does not push position updates. Poll only while a line is
+  // actually on screen: fast for the bar line, slower for the open reader.
+  Timer {
+    running: root.isPlaying && root.positionAvailable
+      && ((root.inlineLyrics && root.hasSynced) || root.lyricsTabOpen)
+    interval: root.inlineLyrics && root.hasSynced ? 200 : 400
+    repeat: true
+    onTriggered: if (root.activePlayer) root.activePlayer.positionChanged()
+  }
+
+  property string lookupState: "idle" // idle | searching | ready | empty | error
+  property var record: null
+  property string errorText: ""
+  property string fetchedKey: ""
+  property int serial: 0
+  property int getSerial: -1
+  property int searchSerial: -1
+  property bool bypassCache: false
+
+  readonly property string trackKey: hasMedia ? artist + "\u0001" + title : ""
+  readonly property var syncedLines: record && record.synced ? Lyrics.parseSynced(record.synced) : []
+  readonly property var plainLines: record && record.plain ? Lyrics.plainLines(record.plain) : []
+  readonly property bool hasSynced: syncedLines.length > 0
+  readonly property bool hasLyrics: hasSynced || plainLines.length > 0
+  readonly property bool instrumental: !!(record && record.instrumental)
+  readonly property int activeIndex: hasSynced ? Lyrics.activeLine(syncedLines, position + offset) : -1
+  readonly property string currentLine: {
+    if (activeIndex < 0 || activeIndex >= syncedLines.length) return ""
+    return Lyrics.safeDisplayText(syncedLines[activeIndex].text)
+  }
+
+  onTrackKeyChanged: {
+    serial++
+    record = null
+    errorText = ""
+    fetchedKey = ""
+    debounce.stop()
+    lookupState = hasMedia ? "searching" : "idle"
+    if (hasMedia && lyricsWanted) debounce.restart()
+  }
+
+  onLyricsWantedChanged: {
+    if (lyricsWanted && hasMedia && fetchedKey !== trackKey) debounce.restart()
+  }
+
+  Timer {
+    id: debounce
+    interval: 700
+    onTriggered: root.startLookup()
+  }
+
+  function request(kind) {
+    return Lyrics.helperRequest(kind, {
+      artist: artist, title: title, album: album, duration: trackLength
+    }, {
+      python: python, helperPath: helperPath,
+      maxOutputBytes: maxOutputBytes, bypassCache: bypassCache
+    })
+  }
+
+  function startLookup() {
+    if (!hasMedia) { lookupState = "idle"; return }
+    serial++
+    fetchedKey = trackKey
+    errorText = ""
+    lookupState = "searching"
+    getSerial = serial
+    getProc.running = false
+    var r = request("get")
+    getProc.command = r.command
+    getProc.environment = r.environment
+    Qt.callLater(function() { getProc.running = true })
+  }
+
+  function refresh() {
+    if (!hasMedia) return
+    bypassCache = true
+    startLookup()
+  }
+
+  function runSearch() {
+    searchSerial = serial
+    searchProc.running = false
+    var r = request("search")
+    searchProc.command = r.command
+    searchProc.environment = r.environment
+    Qt.callLater(function() { searchProc.running = true })
+  }
+
+  function fail(message) {
+    bypassCache = false
+    errorText = String(message || "Something went wrong")
+    lookupState = "error"
+  }
+
+  function adopt(candidate) {
+    bypassCache = false
+    record = candidate
+    lookupState = candidate && (candidate.synced || candidate.plain) ? "ready" : "empty"
+  }
+
+  function handleGet(raw) {
+    if (getSerial !== serial) return
+    var payload = Lyrics.parseHelperOutput(raw, maxOutputBytes)
+    if (!payload) { fail("Could not run the lyrics fetcher. Is " + python + " present?"); return }
+    if (!payload.ok) { fail(payload.error); return }
+    if (payload.result) adopt(payload.result)
+    else runSearch()
+  }
+
+  function handleSearch(raw) {
+    if (searchSerial !== serial) return
+    var payload = Lyrics.parseHelperOutput(raw, maxOutputBytes)
+    if (!payload) { fail("Could not run the lyrics fetcher. Is " + python + " present?"); return }
+    if (!payload.ok) { fail(payload.error); return }
+    var best = Lyrics.pickCandidate(payload.results, artist, title, trackLength)
+    if (best) adopt(best)
+    else { bypassCache = false; record = null; lookupState = "empty" }
+  }
+
+  function seekTo(seconds) {
+    if (!activePlayer || !activePlayer.canSeek) return false
+    activePlayer.position = Math.max(0, Number(seconds) - offset)
+    return true
+  }
+
+  Process {
+    id: getProc
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.handleGet(text) }
+  }
+
+  Process {
+    id: searchProc
+    stdout: StdioCollector { waitForEnd: true; onStreamFinished: root.handleSearch(text) }
+  }
+
+  // ============================================================= artwork ==
+  // Fetched only while visible: open panel, or album art shown in the bar.
+  Artwork {
+    id: artwork
+    url: root.artUrl
+    active: root.panelOpen || (root.albumArt !== "off" && !root.saver)
+  }
+  readonly property string artSource: artwork.source
+
+  // ================================================================= IPC ==
+  // omarchy-shell max.music <fn>
+
+  signal panelRequested(string tab)   // "" = close
+
+  IpcHandler {
+    target: "max.music"
+
+    function openPanel(tab: string): string { root.panelRequested(tab === "lyrics" ? "lyrics" : "waves"); return "ok" }
+    function closePanel(): string { root.panelRequested(""); return "ok" }
+
+    // omarchy-shell max.music setOption albumArt '"left"'   (value is JSON)
+    function setOption(key: string, json: string): string {
+      var allowed = ["mode", "visualizerEnabled", "beatEnabled", "beatSensitivity", "lyricsEnabled",
+                     "albumArt", "vizWidth", "lyricsWidth", "fpsCap", "colorMode",
+                     "batterySaver", "saverOnBattery", "offset"]
+      if (allowed.indexOf(key) === -1) return "unknown option"
+      try { root.set(key, JSON.parse(json)) } catch (e) { return "bad json" }
+      return "ok"
+    }
+
+    function toggleLyrics(): string { root.toggleLyrics(); return root.lyricsEnabled ? "on" : "off" }
+    function toggleBeat(): string { root.toggleBeat(); return root.beatEnabled ? "on" : "off" }
+    function toggleVisualizer(): string { root.toggleVisualizer(); return root.visualizerEnabled ? "on" : "off" }
+    function toggleSaver(): string { root.toggleSaver(); return root.batterySaver ? "on" : "off" }
+    function nextMode(): string { root.cycleMode(); return root.mode }
+
+    function status(): string {
+      return JSON.stringify({
+        player: root.activePlayer ? String(root.activePlayer.identity || "") : "",
+        playing: root.isPlaying, audible: root.audible,
+        cava: cavaProc.running, saver: root.saver, onBattery: root.onBattery,
+        mode: root.mode, visualizer: root.visualizerEnabled,
+        beat: root.beatEnabled, sensitivity: root.beatSensitivity, beats: root.beatCount,
+        lyricsEnabled: root.lyricsEnabled, lyrics: root.lookupState, synced: root.hasSynced,
+        line: root.currentLine, title: root.title, artist: root.artist,
+        position: Math.round(root.position * 10) / 10
+      })
+    }
+  }
+}
