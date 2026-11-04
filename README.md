@@ -23,7 +23,8 @@ for the plugins it is built from.
 - **Hide title**: in title-only mode show a music glyph instead (default off).
 - **Beatjump**: kick/808 onset detection on the low bands; the waves jump and
   land with a bounce. Soft / Normal / Hard sensitivity.
-- **Lyrics**: current synced line next to the waves (LRCLIB), plus the full
+- **Lyrics**: current synced line next to the waves (LRCLIB); long lines glide
+  like a teleprompter, paced to the line's duration. Plus the full
   reader in the *Lyrics* tab (follow, seek by clicking a line, timing nudge,
   text size).
 - **Album art** left or right of the waves.

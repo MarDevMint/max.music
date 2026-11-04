@@ -38,6 +38,7 @@ BarWidget {
   readonly property bool artReady: artPos !== "off" && cover.status === Image.Ready
 
   readonly property color fg: bar ? bar.barForeground : Color.foreground
+  readonly property color barBg: bar && bar.barBackground !== undefined ? bar.barBackground : (bar && bar.background !== undefined ? bar.background : Color.background)
   readonly property color waveColor: svc && svc.colorMode === "text" ? fg : Color.accent
 
   property bool popupOpen: false
@@ -153,14 +154,17 @@ BarWidget {
       width: root.lyricLine !== "" && !root.titleOnly ? Math.min(maxW, lyricText.implicitWidth) : 0
       Behavior on width { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
 
+      // Long lines read like a teleprompter: hold, glide left at a pace that
+      // fits the line's own duration, then rest on the ending. The box keeps
+      // its size; only the text moves inside it.
       Text {
         id: lyricText
         property string shown: ""
+        readonly property real overflow: Math.max(0, implicitWidth - lyricsClip.maxW)
         anchors.verticalCenter: parent.verticalCenter
-        width: lyricsClip.maxW
+        x: 0
         text: shown
         textFormat: Text.PlainText
-        elide: Text.ElideRight
         color: root.fg
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.bodySmall
@@ -169,11 +173,57 @@ BarWidget {
         SequentialAnimation {
           id: swap
           NumberAnimation { target: lyricText; property: "opacity"; to: 0; duration: 120 }
-          ScriptAction { script: lyricText.shown = root.lyricLine }
+          ScriptAction { script: { readScroll.stop(); lyricText.x = 0; lyricText.shown = root.lyricLine } }
           ParallelAnimation {
             NumberAnimation { target: lyricText; property: "opacity"; to: 1; duration: 200 }
             NumberAnimation { target: lyricText; property: "anchors.verticalCenterOffset"; from: 4; to: 0; duration: 220; easing.type: Easing.OutCubic }
           }
+          ScriptAction { script: lyricText.startReading() }
+        }
+
+        function startReading() {
+          readScroll.stop()
+          x = 0
+          if (overflow <= 1) return
+          // Time budget: the line's duration minus a lead-in and a rest at the
+          // end; never faster than ~90 px/s nor slower than ~25 px/s.
+          var dur = root.svc ? root.svc.currentLineDuration : 0
+          var budget = dur > 0 ? (dur - 1.4) * 1000 : overflow * 22
+          var ms = Math.max(overflow * 11, Math.min(overflow * 40, budget))
+          glide.duration = Math.round(ms)
+          glide.to = -overflow
+          readScroll.start()
+        }
+
+        SequentialAnimation {
+          id: readScroll
+          PauseAnimation { duration: 600 }
+          NumberAnimation { id: glide; target: lyricText; property: "x"; easing.type: Easing.InOutSine }
+        }
+      }
+
+      // Soft fades on the clipped edges so the moving text dissolves instead
+      // of being cut (only while it overflows).
+      Rectangle {
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(14); height: lyricText.height
+        visible: lyricText.x < -1
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0; color: root.barBg }
+          GradientStop { position: 1; color: Qt.rgba(root.barBg.r, root.barBg.g, root.barBg.b, 0) }
+        }
+      }
+      Rectangle {
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        width: Style.space(14); height: lyricText.height
+        visible: lyricText.overflow > 1 && lyricText.x > -lyricText.overflow + 1
+        gradient: Gradient {
+          orientation: Gradient.Horizontal
+          GradientStop { position: 0; color: Qt.rgba(root.barBg.r, root.barBg.g, root.barBg.b, 0) }
+          GradientStop { position: 1; color: root.barBg }
         }
       }
 

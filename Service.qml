@@ -520,6 +520,12 @@ Item {
   readonly property bool hasLyrics: hasSynced || plainLines.length > 0
   readonly property bool instrumental: !!(record && record.instrumental)
   readonly property int activeIndex: hasSynced ? Lyrics.activeLine(syncedLines, position + offset) : -1
+  // Seconds until the next lyric line (for the bar's reading scroll).
+  readonly property real currentLineDuration: {
+    if (activeIndex < 0 || activeIndex >= syncedLines.length) return 0
+    var next = activeIndex + 1 < syncedLines.length ? syncedLines[activeIndex + 1].time : trackLength
+    return Math.max(0, Number(next) - Number(syncedLines[activeIndex].time))
+  }
   readonly property string currentLine: {
     if (activeIndex < 0 || activeIndex >= syncedLines.length) return ""
     return Lyrics.safeDisplayText(syncedLines[activeIndex].text)
