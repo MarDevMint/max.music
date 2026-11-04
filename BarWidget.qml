@@ -28,10 +28,12 @@ BarWidget {
   readonly property bool hasMedia: !!(svc && svc.hasMedia)
   readonly property bool isPlaying: !!(svc && svc.isPlaying)
   readonly property bool saver: !!(svc && svc.saver)
-  readonly property bool showViz: !!(svc && svc.visualizerEnabled) && !saver
+  readonly property bool demo: !!(svc && svc.demoUntil > 0)
+  readonly property bool showViz: (!!(svc && svc.visualizerEnabled) && !saver) || demo
   // Title-only placeholder: battery saver, or the visualizer switched off.
   readonly property bool titleOnly: saver || !showViz
   readonly property string lyricLine: svc && svc.inlineLyrics && !vertical ? svc.currentLine : ""
+  readonly property bool hideTitle: !!(svc && svc.hideTitle)
   readonly property string artPos: svc && !saver ? svc.albumArt : "off"
   readonly property bool artReady: artPos !== "off" && cover.status === Image.Ready
 
@@ -61,7 +63,7 @@ BarWidget {
     }
   }
 
-  visible: hasMedia
+  visible: hasMedia || demo
   implicitWidth: visible ? content.implicitWidth + Style.space(12) : 0
   implicitHeight: barSize
 
@@ -116,9 +118,20 @@ BarWidget {
 
     Art { visible: root.artPos === "right" && root.artReady }
 
+    // Placeholder glyph when the title is hidden.
+    Text {
+      visible: root.titleOnly && root.hideTitle
+      anchors.verticalCenter: parent.verticalCenter
+      text: "\u{F075A}"
+      textFormat: Text.PlainText
+      color: root.isPlaying ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.55)
+      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+      font.pixelSize: Style.font.body
+    }
+
     // Placeholder: just the song title (never the artist).
     Text {
-      visible: root.titleOnly
+      visible: root.titleOnly && !root.hideTitle
       anchors.verticalCenter: parent.verticalCenter
       width: Math.min(implicitWidth, root.svc ? root.svc.lyricsWidth : 260)
       text: root.svc ? root.svc.title : ""

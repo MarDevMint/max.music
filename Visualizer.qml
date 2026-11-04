@@ -28,6 +28,9 @@ Canvas {
   property real bass: 0
   property real phase: 0
   property real acc: 0
+  property real clock: 0
+  // Beat shockwaves for aurora/neon: [{ t: age seconds, s: strength }]
+  property var ripples: []
 
   // Beatjump: 0..1 kick, snapped up on a hit, falls back with a bounce.
   property real jump: 0
@@ -44,6 +47,11 @@ Canvas {
       if (!viz.live || !viz.visible) return
       jumpAnim.strength = strength
       jumpAnim.restart()
+      if (viz.mode === "aurora" || viz.mode === "neon") {
+        var r = viz.ripples.slice(-3)
+        r.push({ t: 0, s: strength })
+        viz.ripples = r
+      }
     }
   }
 
@@ -86,11 +94,30 @@ Canvas {
     energy = sum / n
     bass = bsum / Math.min(4, n)
     phase = (phase + dt * Math.PI * 2 / 2.2 * (0.4 + energy * 2.2)) % (Math.PI * 2)
+    clock = (clock + dt) % 1000
+    if (ripples.length) {
+      var alive = []
+      for (var r = 0; r < ripples.length; r++) {
+        var age = ripples[r].t + dt
+        if (age < 0.7) alive.push({ t: age, s: ripples[r].s })
+      }
+      ripples = alive
+    }
+  }
+
+  // Average of a band range (0..1 indices fraction), for aurora layers.
+  function rangeLevel(from, to) {
+    var n = disp.length
+    if (!n) return 0
+    var a = Math.floor(from * n), b = Math.max(a + 1, Math.floor(to * n))
+    var sum = 0
+    for (var i = a; i < b && i < n; i++) sum += disp[i]
+    return sum / Math.max(1, Math.min(b, n) - a)
   }
 
   FrameAnimation {
     id: frameDriver
-    running: viz.visible && (viz.live || viz.energy > 0.004 || viz.jump > 0.001)
+    running: viz.visible && (viz.live || viz.energy > 0.004 || viz.jump > 0.001 || viz.ripples.length > 0)
     onTriggered: {
       if (frameTime <= 0 || frameTime > 0.5) return
       viz.acc += frameTime
@@ -180,14 +207,6 @@ Canvas {
       grad.addColorStop(1, "transparent")
       ctx.fillStyle = grad
       ctx.fillRect(0, 0, w, h)
-      ctx.lineWidth = 1
-      ctx.strokeStyle = soft
-      ctx.beginPath()
-      for (var x3 = 0; x3 <= w; x3 += 2) {
-        var y3 = mid - levelAt(x3 / w) * H * 0.45
-        if (x3 === 0) ctx.moveTo(x3, y3); else ctx.lineTo(x3, y3)
-      }
-      ctx.stroke()
     } else if (mode === "mirror") {
       // Filled symmetric spectrum (top + bottom), smooth outline.
       ctx.fillStyle = Qt.rgba(main.r, main.g, main.b, 0.85)
@@ -197,6 +216,103 @@ Canvas {
       for (var x5 = w; x5 >= 0; x5 -= 2) ctx.lineTo(x5, mid + (0.5 + levelAt(x5 / w) * H * 0.48))
       ctx.closePath()
       ctx.fill()
+    } else if (mode === "aurora") {
+      // Three translucent curtains: bass (slow, wide), mids, highs (fast,
+      // thin). Each is a filled ribbon with a vertical gradient that fades to
+      // nothing, so overlaps glow. Shockwaves ripple out from the centre on
+      // every beat, and treble crests throw off sparkles.
+      var layers = [
+        { lv: rangeLevel(0, 0.2), k: 1.6, sp: 0.6, amp: 0.55, a: 0.55, off: 0 },
+        { lv: rangeLevel(0.2, 0.55), k: 2.6, sp: -1.1, amp: 0.42, a: 0.40, off: 2.1 },
+        { lv: rangeLevel(0.55, 1), k: 4.2, sp: 1.9, amp: 0.30, a: 0.32, off: 4.2 }
+      ]
+      for (var L = 0; L < layers.length; L++) {
+        var ly = layers[L]
+        var lift = Math.pow(ly.lv, 0.7)
+        var g = ctx.createLinearGradient(0, mid - H * 0.6, 0, mid + H * 0.6)
+        g.addColorStop(0, Qt.rgba(main.r, main.g, main.b, 0))
+        g.addColorStop(0.45, Qt.rgba(main.r, main.g, main.b, ly.a * (0.5 + lift * 0.5) + J * 0.2))
+        g.addColorStop(0.55, Qt.rgba(main.r, main.g, main.b, ly.a * (0.5 + lift * 0.5) + J * 0.2))
+        g.addColorStop(1, Qt.rgba(main.r, main.g, main.b, 0))
+        ctx.fillStyle = g
+        ctx.beginPath()
+        var top = []
+        for (var xa = 0; xa <= w; xa += 3) {
+          var fa = xa / w
+          // Taper at the edges so the curtain floats instead of being cut.
+          var taper = Math.sin(fa * Math.PI)
+          var wav = Math.sin(fa * Math.PI * ly.k + clock * ly.sp * 3 + ly.off)
+            * Math.cos(fa * Math.PI * 1.3 - clock * ly.sp)
+          var thick = (H * 0.06 + H * ly.amp * (0.25 + lift) * levelAt(fa)) * taper + 0.6
+          var cy = mid + wav * H * 0.22 * (0.3 + lift) * taper
+          top.push({ x: xa, y: cy - thick, b: cy + thick })
+          if (xa === 0) ctx.moveTo(xa, cy - thick); else ctx.lineTo(xa, cy - thick)
+        }
+        for (var q = top.length - 1; q >= 0; q--) ctx.lineTo(top[q].x, top[q].b)
+        ctx.closePath()
+        ctx.fill()
+        // Sparkles on the highs layer crests.
+        if (L === 2 && ly.lv > 0.25) {
+          ctx.fillStyle = Qt.rgba(viz.fg.r, viz.fg.g, viz.fg.b, Math.min(0.9, ly.lv))
+          for (var sp = 0; sp < top.length; sp += 5) {
+            var tw = Math.sin(clock * 9 + sp * 1.7)
+            if (tw < 0.55) continue
+            ctx.beginPath()
+            ctx.arc(top[sp].x, top[sp].y, 0.6 + tw * ly.lv * 1.4, 0, Math.PI * 2)
+            ctx.fill()
+          }
+        }
+      }
+      // Beat shockwaves: flattened rings expanding from the centre.
+      for (var ri = 0; ri < ripples.length; ri++) {
+        var rp = ripples[ri]
+        var prog = rp.t / 0.7
+        var rw = w * (0.08 + prog * 0.55)
+        var rh = h * (0.15 + prog * 0.35)
+        ctx.lineWidth = 1.4 * (1 - prog) + 0.3
+        ctx.strokeStyle = Qt.rgba(main.r, main.g, main.b, (1 - prog) * 0.8 * rp.s)
+        ctx.beginPath()
+        ctx.ellipse(w / 2 - rw / 2, h / 2 - rh / 2, rw, rh)
+        ctx.stroke()
+      }
+    } else if (mode === "neon") {
+      // A neon tube: the spectrum line drawn as stacked strokes, wide and
+      // faint to thin and bright, so it glows. Beats overdrive the glow and
+      // send a flash travelling along the tube.
+      var pts = []
+      for (var xn = 0; xn <= w; xn += 2) {
+        var fn = xn / w
+        var tn = Math.sin(fn * Math.PI)
+        var yn = mid + Math.sin(fn * Math.PI * 3 + phase) * H * 0.36 * levelAt(fn) * tn
+          - Math.sin(fn * Math.PI * 7 - phase * 1.5) * H * 0.08 * levelAt(1 - fn) * tn
+        pts.push(xn, yn)
+      }
+      var glow = 0.35 + energy * 0.5 + J * 0.6
+      var passes = [ [7, 0.06], [4.5, 0.12], [2.6, 0.28], [1.2, 1] ]
+      for (var pi2 = 0; pi2 < passes.length; pi2++) {
+        var last = pi2 === passes.length - 1
+        ctx.lineWidth = passes[pi2][0] * (1 + J * 0.5)
+        ctx.lineCap = "round"
+        ctx.lineJoin = "round"
+        ctx.strokeStyle = last ? Qt.rgba(viz.fg.r * 0.3 + main.r * 0.7, viz.fg.g * 0.3 + main.g * 0.7, viz.fg.b * 0.3 + main.b * 0.7, 1)
+                               : Qt.rgba(main.r, main.g, main.b, Math.min(1, passes[pi2][1] * glow * 2))
+        ctx.beginPath()
+        for (var pn = 0; pn < pts.length; pn += 2) {
+          if (pn === 0) ctx.moveTo(pts[pn], pts[pn + 1]); else ctx.lineTo(pts[pn], pts[pn + 1])
+        }
+        ctx.stroke()
+      }
+      // Beat flash running outward from the centre along the tube.
+      for (var rn = 0; rn < ripples.length; rn++) {
+        var pr = ripples[rn].t / 0.7
+        var dx = pr * w / 2
+        var fa2 = (1 - pr) * ripples[rn].s
+        ctx.fillStyle = Qt.rgba(main.r, main.g, main.b, fa2)
+        var ix = Math.min(pts.length / 2 - 1, Math.round((w / 2 + dx) / 2))
+        var ix2 = Math.max(0, Math.round((w / 2 - dx) / 2))
+        ctx.beginPath(); ctx.arc(pts[ix * 2], pts[ix * 2 + 1], 2.2 * fa2 + 0.5, 0, Math.PI * 2); ctx.fill()
+        ctx.beginPath(); ctx.arc(pts[ix2 * 2], pts[ix2 * 2 + 1], 2.2 * fa2 + 0.5, 0, Math.PI * 2); ctx.fill()
+      }
     }
   }
 }

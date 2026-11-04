@@ -12,15 +12,22 @@ for the plugins it is built from.
 | ![waves](assets/panel-waves.png) | ![lyrics](assets/panel-lyrics.png) |
 
 ## Features
-- **6 effects**: wave, bars, dots, sparks, pulse, mirror — all fed by 24 cava
-  bands (bass centered, treble at the edges).
+- **8 effects**: wave, bars, dots, sparks, pulse, mirror, plus two originals —
+  **aurora** (three translucent light curtains for bass/mids/highs, beat
+  shockwaves, treble sparkles) and **neon** (glowing tube with beat flashes).
+  All fed by 24 cava bands (bass centered, treble at the edges).
+- **Source pinning**: Auto, any MPRIS player (mpv, Brave, Spotify desktop…) or
+  a browser **web app** (e.g. Spotify PWA). Browsers share one MPRIS player
+  across tabs, so a pinned web app is only followed while the browser's track
+  matches the web app window title — another tab (YouTube) can't hijack it.
+- **Hide title**: in title-only mode show a music glyph instead (default off).
 - **Beatjump**: kick/808 onset detection on the low bands; the waves jump and
   land with a bounce. Soft / Normal / Hard sensitivity.
 - **Lyrics**: current synced line next to the waves (LRCLIB), plus the full
   reader in the *Lyrics* tab (follow, seek by clicking a line, timing nudge,
   text size).
 - **Album art** left or right of the waves.
-- **Battery saver**: no cava, no lyrics, no artwork — the bar shows only the
+- **Performance mode (battery saver)**: no cava, no lyrics, no artwork — the bar shows only the
   song title. Manual, or automatic when unplugged.
 - **Privacy**: cava reads the output *monitor* (what you hear), never the mic.
 
@@ -40,8 +47,13 @@ omarchy-shell max.music closePanel
 omarchy-shell max.music nextMode
 omarchy-shell max.music toggleLyrics | toggleBeat | toggleVisualizer | toggleSaver
 omarchy-shell max.music setOption vizWidth 120       # value is JSON
+omarchy-shell max.music setOption source '"webapp:brave-open.spotify.com__-Default"'
+omarchy-shell max.music demo 8            # preview effects silently (synthetic 120 BPM)
 omarchy-shell max.music status
 ```
+
+Note: cava listens to the whole output mix; source pinning decides the
+track, lyrics, artwork and controls.
 
 ## Install
 Requires `cava` and `/usr/bin/python3`.

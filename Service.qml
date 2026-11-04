@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Mpris
 import Quickshell.Services.UPower
+import Quickshell.Wayland
 import "Lyrics.js" as Lyrics
 
 // max.music service — one per shell, shared by every bar surface.
@@ -30,7 +31,7 @@ Item {
 
   // ============================================================ settings ==
 
-  readonly property var modes: ["wave", "bars", "dots", "particles", "pulse", "mirror"]
+  readonly property var modes: ["wave", "bars", "dots", "particles", "pulse", "mirror", "aurora", "neon"]
   readonly property var sensitivities: ["soft", "normal", "hard"]
 
   property string mode: "wave"
@@ -45,6 +46,8 @@ Item {
   property string colorMode: "accent"      // accent | text
   property bool batterySaver: false        // manual
   property bool saverOnBattery: false      // automatic when unplugged
+  property bool hideTitle: false           // title-only placeholder becomes a glyph
+  property string source: "auto"           // auto | player:<identity> | webapp:<appId>
   property real offset: 0                  // lyrics timing (s), LyricsView edits it
 
   readonly property bool onBattery: {
@@ -78,6 +81,8 @@ Item {
       if (st.colorMode === "accent" || st.colorMode === "text") colorMode = st.colorMode
       if (typeof st.batterySaver === "boolean") batterySaver = st.batterySaver
       if (typeof st.saverOnBattery === "boolean") saverOnBattery = st.saverOnBattery
+      if (typeof st.hideTitle === "boolean") hideTitle = st.hideTitle
+      if (typeof st.source === "string" && st.source.length) source = st.source
       if (st.offset !== undefined && isFinite(Number(st.offset))) offset = Number(st.offset)
     } catch (e) {}
     stateLoaded = true
@@ -99,6 +104,7 @@ Item {
       vizWidth: root.vizWidth, lyricsWidth: root.lyricsWidth,
       fpsCap: root.fpsCap, colorMode: root.colorMode,
       batterySaver: root.batterySaver, saverOnBattery: root.saverOnBattery,
+      hideTitle: root.hideTitle, source: root.source,
       offset: root.offset
     }, null, 2) + "\n")
   }
@@ -134,32 +140,146 @@ Item {
   }
 
   // =============================================================== MPRIS ==
+  //
+  // Source selection (persisted):
+  //   auto              -> the playing player, else the first paused one
+  //   player:<identity> -> only that app (e.g. "player:mpv"); stays on it
+  //   webapp:<appId>    -> a browser web app window (e.g. Spotify PWA). The
+  //                        browser shares ONE MPRIS player across all its tabs
+  //                        and web apps, so we only accept that player while its
+  //                        track matches the web app's window title. If another
+  //                        tab (YouTube...) takes over MPRIS, we fall back to the
+  //                        window title instead of following the other tab.
 
   readonly property var players: Mpris.players ? Mpris.players.values : []
-  readonly property var activePlayer: choosePlayer()
-  readonly property var player: activePlayer
-  readonly property bool hasMedia: activePlayer !== null && title !== ""
-  readonly property bool isPlaying: !!(activePlayer && activePlayer.isPlaying)
-  readonly property string title: activePlayer ? String(activePlayer.trackTitle || "") : ""
-  readonly property string artist: activePlayer ? String(activePlayer.trackArtist || "") : ""
-  readonly property string album: activePlayer ? String(activePlayer.trackAlbum || "") : ""
-  readonly property string artUrl: activePlayer ? String(activePlayer.trackArtUrl || "") : ""
+  readonly property var toplevels: ToplevelManager.toplevels ? ToplevelManager.toplevels.values : []
 
   function isProxy(p) {
     return String(p.dbusName || "").toLowerCase().indexOf("playerctld") !== -1
       || String(p.desktopEntry || "").toLowerCase() === "playerctld"
   }
 
+  function identityKey(p) {
+    return String(p.identity || p.desktopEntry || p.dbusName || "").toLowerCase()
+  }
+
+  // brave-open.spotify.com__-Default -> { browser: "brave", domain: "open.spotify.com" }
+  readonly property var webAppPattern: /^(brave|chrome|google-chrome|chromium|microsoft-edge|vivaldi|helium|opera)-([a-z0-9.-]+\.[a-z]{2,})__/i
+
+  function parseWebApp(appId) {
+    var m = webAppPattern.exec(String(appId || ""))
+    return m ? { browser: m[1].toLowerCase(), domain: m[2].toLowerCase() } : null
+  }
+
+  function prettyDomain(domain) {
+    var known = { "open.spotify.com": "Spotify", "music.youtube.com": "YouTube Music",
+      "www.youtube.com": "YouTube", "youtube.com": "YouTube", "soundcloud.com": "SoundCloud",
+      "listen.tidal.com": "TIDAL", "www.deezer.com": "Deezer", "music.apple.com": "Apple Music" }
+    if (known[domain]) return known[domain]
+    var parts = domain.replace(/^(www|open|music|listen|app)\./, "").split(".")
+    var name = parts[0] || domain
+    return name.charAt(0).toUpperCase() + name.slice(1)
+  }
+
+  // "Song • Artist" (Spotify & most music PWAs put the track there while playing).
+  function parseWindowTrack(title) {
+    var t = String(title || "")
+    var i = t.indexOf(" \u2022 ")
+    if (i <= 0) return null
+    return { title: t.slice(0, i).trim(), artist: t.slice(i + 3).trim() }
+  }
+
+  function norm(s) { return String(s || "").toLowerCase().replace(/[\s\-\u2013\u2014:'"\u2019.,!?()\[\]&\/]+/g, "") }
+
+  // Everything the user can pick from, for the panel.
+  readonly property var availableSources: {
+    var list = [{ value: "auto", label: "Auto" }]
+    var seen = {}
+    for (var i = 0; i < players.length; i++) {
+      var p = players[i]
+      if (!p || isProxy(p)) continue
+      var key = identityKey(p)
+      if (!key || seen["player:" + key]) continue
+      seen["player:" + key] = true
+      list.push({ value: "player:" + key, label: String(p.identity || key) })
+    }
+    for (var j = 0; j < toplevels.length; j++) {
+      var w = parseWebApp(toplevels[j].appId)
+      if (!w || seen["webapp:" + toplevels[j].appId]) continue
+      seen["webapp:" + toplevels[j].appId] = true
+      list.push({ value: "webapp:" + toplevels[j].appId, label: prettyDomain(w.domain) + " (web)" })
+    }
+    // Keep a pinned source listed even while its app is closed.
+    if (source !== "auto" && !seen[source])
+      list.push({ value: source, label: sourceLabel(source) + " (closed)" })
+    return list
+  }
+
+  function sourceLabel(src) {
+    if (src.indexOf("player:") === 0) return src.slice(7)
+    if (src.indexOf("webapp:") === 0) {
+      var w = parseWebApp(src.slice(7))
+      return w ? prettyDomain(w.domain) : src.slice(7)
+    }
+    return "Auto"
+  }
+
+  // Web app currently pinned (window + parsed track), or null.
+  readonly property var webApp: {
+    if (source.indexOf("webapp:") !== 0) return null
+    var appId = source.slice(7)
+    for (var i = 0; i < toplevels.length; i++) {
+      var tl = toplevels[i]
+      if (String(tl.appId) === appId) {
+        var info = parseWebApp(appId)
+        return { appId: appId, browser: info ? info.browser : "", track: parseWindowTrack(tl.title) }
+      }
+    }
+    return null
+  }
+
   function choosePlayer() {
     var fallback = null
+    var pinned = source.indexOf("player:") === 0 ? source.slice(7) : ""
+    var app = webApp
+    if (source.indexOf("webapp:") === 0) {
+      // Only the browser's player, and only while it is playing the web app's track.
+      if (!app || !app.track) return null
+      for (var w = 0; w < players.length; w++) {
+        var bp = players[w]
+        if (!bp || isProxy(bp) || !bp.trackTitle) continue
+        if (identityKey(bp).indexOf(app.browser.replace("google-", "")) === -1) continue
+        var a = norm(bp.trackTitle), b = norm(app.track.title)
+        if (a && b && (a === b || a.indexOf(b) !== -1 || b.indexOf(a) !== -1)) return bp
+      }
+      return null
+    }
     for (var i = 0; i < players.length; i++) {
       var p = players[i]
       if (!p || isProxy(p) || !p.trackTitle) continue
+      if (pinned && identityKey(p) !== pinned) continue
       if (p.playbackState === MprisPlaybackState.Stopped) continue
       if (p.isPlaying) return p
       if (!fallback) fallback = p
     }
     return fallback
+  }
+
+  readonly property var activePlayer: choosePlayer()
+  readonly property var player: activePlayer
+  // Web app pinned but its browser player is busy with another tab: show the
+  // track from the window title (no transport/position in that case).
+  readonly property var windowTrack: !activePlayer && webApp ? webApp.track : null
+  readonly property string title: activePlayer ? String(activePlayer.trackTitle || "") : (windowTrack ? windowTrack.title : "")
+  readonly property string artist: activePlayer ? String(activePlayer.trackArtist || "") : (windowTrack ? windowTrack.artist : "")
+  readonly property string album: activePlayer ? String(activePlayer.trackAlbum || "") : ""
+  readonly property string artUrl: activePlayer ? String(activePlayer.trackArtUrl || "") : ""
+  readonly property bool hasMedia: title !== ""
+  readonly property bool isPlaying: activePlayer ? !!activePlayer.isPlaying : windowTrack !== null
+  readonly property string sourceStatus: {
+    if (activePlayer) return String(activePlayer.identity || "") + (activePlayer.isPlaying ? " · playing" : " · paused")
+    if (windowTrack) return "from window title (browser busy with another tab)"
+    return source === "auto" ? "nothing playing" : sourceLabel(source) + " · idle"
   }
 
   function togglePlaying() { if (activePlayer && activePlayer.canTogglePlaying) activePlayer.togglePlaying() }
@@ -306,6 +426,8 @@ Item {
 
   Component.onCompleted: if (cavaWanted) { cavaActive = true; startCava() }
   Component.onDestruction: {
+    // Flush a pending debounced save so a reload never loses the last change.
+    if (saveDebounce.running) { saveDebounce.stop(); saveDebounce.triggered() }
     cavaActive = false
     expectStop = true
     cavaProc.running = false
@@ -521,17 +643,43 @@ Item {
 
   signal panelRequested(string tab)   // "" = close
 
+  // Demo: synthetic spectrum + 120 BPM kicks, to preview effects silently.
+  property real demoUntil: 0
+  property real demoT: 0
+  Timer {
+    id: demoTimer
+    interval: 33
+    repeat: true
+    running: root.demoUntil > 0
+    onTriggered: {
+      if (Date.now() > root.demoUntil) { root.demoUntil = 0; root.levels = []; root.audible = false; return }
+      root.demoT += 0.033
+      var beatPhase = (root.demoT % 0.5) / 0.5
+      var kick = Math.exp(-beatPhase * 9)
+      var out = []
+      for (var i = 0; i < root.bands; i++) {
+        var f = i / root.bands
+        var v = (i < 4 ? 0.25 + 0.7 * kick : 0)
+          + 0.35 * (1 - f) * (0.6 + 0.4 * Math.sin(root.demoT * 2.3 + i * 0.7))
+          + 0.25 * f * Math.max(0, Math.sin(root.demoT * 7 + i * 1.9))
+        out.push(Math.max(0, Math.min(1, v)))
+      }
+      root.parseFrame(out.map(function(v) { return Math.round(v * 1000) }).join(";") + ";")
+    }
+  }
+
   IpcHandler {
     target: "max.music"
 
     function openPanel(tab: string): string { root.panelRequested(tab === "lyrics" ? "lyrics" : "waves"); return "ok" }
     function closePanel(): string { root.panelRequested(""); return "ok" }
+    function demo(seconds: int): string { root.demoT = 0; root.demoUntil = Date.now() + Math.max(1, Math.min(60, seconds)) * 1000; return "ok" }
 
     // omarchy-shell max.music setOption albumArt '"left"'   (value is JSON)
     function setOption(key: string, json: string): string {
       var allowed = ["mode", "visualizerEnabled", "beatEnabled", "beatSensitivity", "lyricsEnabled",
                      "albumArt", "vizWidth", "lyricsWidth", "fpsCap", "colorMode",
-                     "batterySaver", "saverOnBattery", "offset"]
+                     "batterySaver", "saverOnBattery", "offset", "hideTitle", "source"]
       if (allowed.indexOf(key) === -1) return "unknown option"
       try { root.set(key, JSON.parse(json)) } catch (e) { return "bad json" }
       return "ok"
@@ -546,6 +694,8 @@ Item {
     function status(): string {
       return JSON.stringify({
         player: root.activePlayer ? String(root.activePlayer.identity || "") : "",
+        source: root.source, sourceStatus: root.sourceStatus,
+        sources: root.availableSources.map(function(o) { return o.value }),
         playing: root.isPlaying, audible: root.audible,
         cava: cavaProc.running, saver: root.saver, onBattery: root.onBattery,
         mode: root.mode, visualizer: root.visualizerEnabled,
