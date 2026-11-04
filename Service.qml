@@ -31,7 +31,7 @@ Item {
 
   // ============================================================ settings ==
 
-  readonly property var modes: ["wave", "bars", "dots", "particles", "pulse", "mirror", "aurora", "neon"]
+  readonly property var modes: ["wave", "bars", "dots", "particles", "pulse", "mirror", "aurora"]
   readonly property var sensitivities: ["soft", "normal", "hard"]
 
   property string mode: "wave"
@@ -70,6 +70,7 @@ Item {
     try {
       var st = JSON.parse(String(raw || "{}"))
       if (modes.indexOf(st.mode) !== -1) mode = st.mode
+      else if (st.mode) mode = "aurora"   // removed effects fall back
       if (typeof st.visualizer === "boolean") visualizerEnabled = st.visualizer
       if (typeof st.beat === "boolean") beatEnabled = st.beat
       if (sensitivities.indexOf(st.beatSensitivity) !== -1) beatSensitivity = st.beatSensitivity

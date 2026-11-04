@@ -12,9 +12,9 @@ for the plugins it is built from.
 | ![waves](assets/panel-waves.png) | ![lyrics](assets/panel-lyrics.png) |
 
 ## Features
-- **8 effects**: wave, bars, dots, sparks, pulse, mirror, plus two originals —
+- **7 effects**: wave, bars, dots, sparks, pulse, mirror, plus an original —
   **aurora** (three translucent light curtains for bass/mids/highs, beat
-  shockwaves, treble sparkles) and **neon** (glowing tube with beat flashes).
+  shockwaves, treble sparkles).
   All fed by 24 cava bands (bass centered, treble at the edges).
 - **Source pinning**: Auto, any MPRIS player (mpv, Brave, Spotify desktop…) or
   a browser **web app** (e.g. Spotify PWA). Browsers share one MPRIS player

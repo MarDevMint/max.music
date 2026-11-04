@@ -18,7 +18,9 @@ Item {
   readonly property int gap: Style.space(9)
   readonly property var svc: service
 
-  implicitWidth: Style.space(400)
+  // Two columns so it fits short screens (1366x768) without scrolling:
+  // left = switches and sliders, right = option buttons.
+  implicitWidth: Style.space(680)
   implicitHeight: maxPanelHeight > 0 ? Math.min(maxPanelHeight, body.implicitHeight) : body.implicitHeight
 
   function set(key, value) { if (svc) svc.set(key, value) }
@@ -120,99 +122,155 @@ Item {
     boundsBehavior: Flickable.StopAtBounds
     interactive: contentHeight > height
 
-    Column {
+    Row {
       id: body
       width: parent.width
-      spacing: root.gap
+      spacing: Style.space(18)
+      readonly property real colW: (width - spacing - Style.space(1)) / 2
 
-      // --- main switches --------------------------------------------------
-      ToggleRow {
-        label: "Visualizer"
-        hint: root.svc && root.svc.saver ? "Paused by performance mode." : "Animated waves driven by cava."
-        checked: !!(root.svc && root.svc.visualizerEnabled)
-        onToggled: if (root.svc) root.svc.toggleVisualizer()
-      }
-      ToggleRow {
-        label: "Performance mode"
-        hint: "Battery saver: stops cava, lyrics and artwork. Shows only the song title."
-        checked: !!(root.svc && root.svc.batterySaver)
-        onToggled: if (root.svc) root.svc.toggleSaver()
-      }
-      ToggleRow {
-        label: "Hide title"
-        hint: "When only the title would show, show a small music glyph instead."
-        checked: !!(root.svc && root.svc.hideTitle)
-        onToggled: root.set("hideTitle", !root.svc.hideTitle)
-      }
+      // ================================================ LEFT: switches/sliders
+      Column {
+        width: body.colW
+        spacing: root.gap
 
-      PanelSeparator { width: parent.width; foreground: root.foreground }
+        ToggleRow {
+          label: "Visualizer"
+          hint: root.svc && root.svc.saver ? "Paused by performance mode." : "Waves driven by cava."
+          checked: !!(root.svc && root.svc.visualizerEnabled)
+          onToggled: if (root.svc) root.svc.toggleVisualizer()
+        }
+        ToggleRow {
+          label: "Performance mode"
+          hint: "Battery saver: only the song title."
+          checked: !!(root.svc && root.svc.batterySaver)
+          onToggled: if (root.svc) root.svc.toggleSaver()
+        }
+        ToggleRow {
+          label: "Hide title"
+          hint: "Show a music glyph instead of the title."
+          checked: !!(root.svc && root.svc.hideTitle)
+          onToggled: root.set("hideTitle", !root.svc.hideTitle)
+        }
 
-      // --- source ---------------------------------------------------------
-      Label { text: "SOURCE" }
-      Flow {
-        width: parent.width
-        spacing: Style.space(6)
-        Repeater {
-          model: root.svc ? root.svc.availableSources : []
-          Button {
-            required property var modelData
-            text: modelData.label
-            selected: !!root.svc && root.svc.source === modelData.value
-            bordered: true
-            foreground: root.foreground
-            accent: root.accent
-            fontSize: Style.font.bodySmall
-            tooltipText: modelData.value === "auto"
-              ? "Follow whatever is playing"
-              : "Stick to " + modelData.label + " only"
-            onClicked: root.set("source", modelData.value)
+        PanelSeparator { width: parent.width; foreground: root.foreground }
+
+        Label { text: "SIZE IN THE BAR" }
+        Row {
+          width: parent.width
+          spacing: Style.space(6)
+          RowLabel { text: "Waves"; width: Style.space(48) }
+          PanelSlider {
+            bar: root.bar
+            width: parent.width - Style.space(48) - Style.space(46) - Style.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            minimum: 40; maximum: 240; step: 4; integer: true
+            value: root.svc ? root.svc.vizWidth : 84
+            onMoved: function(v) { root.set("vizWidth", Math.round(v)) }
           }
+          RowLabel { text: (root.svc ? root.svc.vizWidth : 84) + "px"; color: root.subtle; width: Style.space(46) }
+        }
+        Row {
+          width: parent.width
+          spacing: Style.space(6)
+          RowLabel { text: "Lyrics"; width: Style.space(48) }
+          PanelSlider {
+            bar: root.bar
+            width: parent.width - Style.space(48) - Style.space(46) - Style.space(12)
+            anchors.verticalCenter: parent.verticalCenter
+            minimum: 120; maximum: 600; step: 20; integer: true
+            value: root.svc ? root.svc.lyricsWidth : 260
+            onMoved: function(v) { root.set("lyricsWidth", Math.round(v)) }
+          }
+          RowLabel { text: (root.svc ? root.svc.lyricsWidth : 260) + "px"; color: root.subtle; width: Style.space(46) }
+        }
+
+        PanelSeparator { width: parent.width; foreground: root.foreground }
+
+        ToggleRow {
+          label: "Beatjump"
+          hint: "Bounce on kicks and 808s."
+          checked: !!(root.svc && root.svc.beatEnabled)
+          onToggled: if (root.svc) root.svc.toggleBeat()
+        }
+        ToggleRow {
+          label: "Lyric line in the bar"
+          hint: "Line being sung (synced only)."
+          checked: !!(root.svc && root.svc.lyricsEnabled)
+          onToggled: if (root.svc) root.svc.toggleLyrics()
+        }
+        ToggleRow {
+          label: "Performance when unplugged"
+          hint: root.svc && root.svc.onBattery ? "On battery now." : "On AC power now."
+          checked: !!(root.svc && root.svc.saverOnBattery)
+          onToggled: root.set("saverOnBattery", !root.svc.saverOnBattery)
         }
       }
-      Text {
-        textFormat: Text.PlainText
-        width: parent.width
-        text: root.svc ? "Now: " + root.svc.sourceStatus : ""
-        color: root.subtle
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        elide: Text.ElideRight
-      }
 
-      PanelSeparator { width: parent.width; foreground: root.foreground }
+      // ================================================ RIGHT: option buttons
+      Column {
+        id: rightCol
+        width: body.colW
+        spacing: root.gap
 
-      // --- effect ---------------------------------------------------------
-      Label { text: "EFFECT" }
-      ButtonGroup {
-        foreground: root.foreground
-        accent: root.accent
-        fontSize: Style.font.bodySmall
-        options: [
-          { value: "wave", label: "Wave", tooltip: "Dual harmonic wave" },
-          { value: "bars", label: "Bars", tooltip: "Mirrored equalizer" },
-          { value: "dots", label: "Dots", tooltip: "Beads riding the spectrum" },
-          { value: "particles", label: "Sparks", tooltip: "Flowing particles" }
-        ]
-        value: root.svc ? root.svc.mode : "wave"
-        onChanged: function(v) { root.set("mode", v) }
-      }
-      ButtonGroup {
-        foreground: root.foreground
-        accent: root.accent
-        fontSize: Style.font.bodySmall
-        options: [
-          { value: "pulse", label: "Pulse", tooltip: "Bass glow" },
-          { value: "mirror", label: "Mirror", tooltip: "Filled symmetric spectrum" },
-          { value: "aurora", label: "Aurora ✦", tooltip: "Light curtains + beat shockwaves + treble sparkles" },
-          { value: "neon", label: "Neon ✦", tooltip: "Glowing tube, flashes on every beat" }
-        ]
-        value: root.svc ? root.svc.mode : "wave"
-        onChanged: function(v) { root.set("mode", v) }
-      }
+        Label { text: "SOURCE" }
+        Flow {
+          width: parent.width
+          spacing: Style.space(6)
+          Repeater {
+            model: root.svc ? root.svc.availableSources : []
+            Button {
+              required property var modelData
+              text: modelData.label
+              selected: !!root.svc && root.svc.source === modelData.value
+              bordered: true
+              foreground: root.foreground
+              accent: root.accent
+              fontSize: Style.font.bodySmall
+              tooltipText: modelData.value === "auto"
+                ? "Follow whatever is playing"
+                : "Stick to " + modelData.label + " only"
+              onClicked: root.set("source", modelData.value)
+            }
+          }
+        }
+        Text {
+          textFormat: Text.PlainText
+          width: parent.width
+          text: root.svc ? "Now: " + root.svc.sourceStatus : ""
+          color: root.subtle
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          elide: Text.ElideRight
+        }
 
-      Row {
-        spacing: Style.space(8)
-        RowLabel { text: "Color" }
+        Label { text: "EFFECT" }
+        ButtonGroup {
+          foreground: root.foreground
+          accent: root.accent
+          fontSize: Style.font.bodySmall
+          options: [
+            { value: "wave", label: "Wave", tooltip: "Dual harmonic wave" },
+            { value: "bars", label: "Bars", tooltip: "Mirrored equalizer" },
+            { value: "dots", label: "Dots", tooltip: "Beads riding the spectrum" },
+            { value: "particles", label: "Sparks", tooltip: "Flowing particles" }
+          ]
+          value: root.svc ? root.svc.mode : "wave"
+          onChanged: function(v) { root.set("mode", v) }
+        }
+        ButtonGroup {
+          foreground: root.foreground
+          accent: root.accent
+          fontSize: Style.font.bodySmall
+          options: [
+            { value: "pulse", label: "Pulse", tooltip: "Bass glow" },
+            { value: "mirror", label: "Mirror", tooltip: "Filled symmetric spectrum" },
+            { value: "aurora", label: "Aurora \u2726", tooltip: "Light curtains + beat shockwaves + treble sparkles" }
+          ]
+          value: root.svc ? root.svc.mode : "wave"
+          onChanged: function(v) { root.set("mode", v) }
+        }
+
+        Label { text: "COLOR" }
         ButtonGroup {
           foreground: root.foreground
           accent: root.accent
@@ -221,53 +279,10 @@ Item {
           value: root.svc ? root.svc.colorMode : "accent"
           onChanged: function(v) { root.set("colorMode", v) }
         }
-      }
 
-      // --- size -----------------------------------------------------------
-      Label { text: "SIZE IN THE BAR" }
-      Row {
-        width: parent.width
-        spacing: Style.space(8)
-        RowLabel { text: "Waves"; width: Style.space(56) }
-        PanelSlider {
-          bar: root.bar
-          width: parent.width - Style.space(56) - Style.space(52) - Style.space(16)
-          anchors.verticalCenter: parent.verticalCenter
-          minimum: 40; maximum: 240; step: 4; integer: true
-          value: root.svc ? root.svc.vizWidth : 84
-          onMoved: function(v) { root.set("vizWidth", Math.round(v)) }
-        }
-        RowLabel { text: (root.svc ? root.svc.vizWidth : 84) + " px"; color: root.subtle; width: Style.space(52) }
-      }
-      Row {
-        width: parent.width
-        spacing: Style.space(8)
-        RowLabel { text: "Lyrics"; width: Style.space(56) }
-        PanelSlider {
-          bar: root.bar
-          width: parent.width - Style.space(56) - Style.space(52) - Style.space(16)
-          anchors.verticalCenter: parent.verticalCenter
-          minimum: 120; maximum: 600; step: 20; integer: true
-          value: root.svc ? root.svc.lyricsWidth : 260
-          onMoved: function(v) { root.set("lyricsWidth", Math.round(v)) }
-        }
-        RowLabel { text: (root.svc ? root.svc.lyricsWidth : 260) + " px"; color: root.subtle; width: Style.space(52) }
-      }
-
-      PanelSeparator { width: parent.width; foreground: root.foreground }
-
-      // --- beatjump -------------------------------------------------------
-      ToggleRow {
-        label: "Beatjump"
-        hint: "Waves bounce on kicks and 808 hits."
-        checked: !!(root.svc && root.svc.beatEnabled)
-        onToggled: if (root.svc) root.svc.toggleBeat()
-      }
-      Row {
-        spacing: Style.space(8)
-        visible: !!(root.svc && root.svc.beatEnabled)
-        RowLabel { text: "Sensitivity" }
+        Label { text: "BEAT SENSITIVITY"; visible: !!(root.svc && root.svc.beatEnabled) }
         ButtonGroup {
+          visible: !!(root.svc && root.svc.beatEnabled)
           foreground: root.foreground
           accent: root.accent
           fontSize: Style.font.bodySmall
@@ -275,20 +290,8 @@ Item {
           value: root.svc ? root.svc.beatSensitivity : "normal"
           onChanged: function(v) { root.set("beatSensitivity", v) }
         }
-      }
 
-      PanelSeparator { width: parent.width; foreground: root.foreground }
-
-      // --- bar layout -----------------------------------------------------
-      ToggleRow {
-        label: "Lyric line in the bar"
-        hint: "The line being sung, next to the waves (synced lyrics only)."
-        checked: !!(root.svc && root.svc.lyricsEnabled)
-        onToggled: if (root.svc) root.svc.toggleLyrics()
-      }
-      Row {
-        spacing: Style.space(8)
-        RowLabel { text: "Album art" }
+        Label { text: "ALBUM ART" }
         ButtonGroup {
           foreground: root.foreground
           accent: root.accent
@@ -297,10 +300,8 @@ Item {
           value: root.svc ? root.svc.albumArt : "off"
           onChanged: function(v) { root.set("albumArt", v) }
         }
-      }
-      Row {
-        spacing: Style.space(8)
-        RowLabel { text: "Bar position" }
+
+        Label { text: "BAR POSITION" }
         ButtonGroup {
           foreground: root.foreground
           accent: root.accent
@@ -309,28 +310,16 @@ Item {
           value: root.pendingSection || root.currentSection
           onChanged: function(v) { root.moveTo(v) }
         }
-      }
 
-      PanelSeparator { width: parent.width; foreground: root.foreground }
-
-      // --- performance ----------------------------------------------------
-      Row {
-        spacing: Style.space(8)
-        RowLabel { text: "Frame rate" }
+        Label { text: "FRAME RATE" }
         ButtonGroup {
           foreground: root.foreground
           accent: root.accent
           fontSize: Style.font.bodySmall
-          options: [ { value: "30", label: "Eco · 30" }, { value: "60", label: "Smooth · 60" } ]
+          options: [ { value: "30", label: "Eco \u00b7 30" }, { value: "60", label: "Smooth \u00b7 60" } ]
           value: String(root.svc ? root.svc.fpsCap : 30)
           onChanged: function(v) { root.set("fpsCap", Number(v)) }
         }
-      }
-      ToggleRow {
-        label: "Performance mode when unplugged"
-        hint: root.svc && root.svc.onBattery ? "On battery now." : "On AC power now."
-        checked: !!(root.svc && root.svc.saverOnBattery)
-        onToggled: root.set("saverOnBattery", !root.svc.saverOnBattery)
       }
     }
   }

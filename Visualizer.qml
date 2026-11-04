@@ -29,7 +29,7 @@ Canvas {
   property real phase: 0
   property real acc: 0
   property real clock: 0
-  // Beat shockwaves for aurora/neon: [{ t: age seconds, s: strength }]
+  // Beat shockwaves for aurora: [{ t: age seconds, s: strength }]
   property var ripples: []
 
   // Beatjump: 0..1 kick, snapped up on a hit, falls back with a bounce.
@@ -47,7 +47,7 @@ Canvas {
       if (!viz.live || !viz.visible) return
       jumpAnim.strength = strength
       jumpAnim.restart()
-      if (viz.mode === "aurora" || viz.mode === "neon") {
+      if (viz.mode === "aurora") {
         var r = viz.ripples.slice(-3)
         r.push({ t: 0, s: strength })
         viz.ripples = r
@@ -274,44 +274,6 @@ Canvas {
         ctx.beginPath()
         ctx.ellipse(w / 2 - rw / 2, h / 2 - rh / 2, rw, rh)
         ctx.stroke()
-      }
-    } else if (mode === "neon") {
-      // A neon tube: the spectrum line drawn as stacked strokes, wide and
-      // faint to thin and bright, so it glows. Beats overdrive the glow and
-      // send a flash travelling along the tube.
-      var pts = []
-      for (var xn = 0; xn <= w; xn += 2) {
-        var fn = xn / w
-        var tn = Math.sin(fn * Math.PI)
-        var yn = mid + Math.sin(fn * Math.PI * 3 + phase) * H * 0.36 * levelAt(fn) * tn
-          - Math.sin(fn * Math.PI * 7 - phase * 1.5) * H * 0.08 * levelAt(1 - fn) * tn
-        pts.push(xn, yn)
-      }
-      var glow = 0.35 + energy * 0.5 + J * 0.6
-      var passes = [ [7, 0.06], [4.5, 0.12], [2.6, 0.28], [1.2, 1] ]
-      for (var pi2 = 0; pi2 < passes.length; pi2++) {
-        var last = pi2 === passes.length - 1
-        ctx.lineWidth = passes[pi2][0] * (1 + J * 0.5)
-        ctx.lineCap = "round"
-        ctx.lineJoin = "round"
-        ctx.strokeStyle = last ? Qt.rgba(viz.fg.r * 0.3 + main.r * 0.7, viz.fg.g * 0.3 + main.g * 0.7, viz.fg.b * 0.3 + main.b * 0.7, 1)
-                               : Qt.rgba(main.r, main.g, main.b, Math.min(1, passes[pi2][1] * glow * 2))
-        ctx.beginPath()
-        for (var pn = 0; pn < pts.length; pn += 2) {
-          if (pn === 0) ctx.moveTo(pts[pn], pts[pn + 1]); else ctx.lineTo(pts[pn], pts[pn + 1])
-        }
-        ctx.stroke()
-      }
-      // Beat flash running outward from the centre along the tube.
-      for (var rn = 0; rn < ripples.length; rn++) {
-        var pr = ripples[rn].t / 0.7
-        var dx = pr * w / 2
-        var fa2 = (1 - pr) * ripples[rn].s
-        ctx.fillStyle = Qt.rgba(main.r, main.g, main.b, fa2)
-        var ix = Math.min(pts.length / 2 - 1, Math.round((w / 2 + dx) / 2))
-        var ix2 = Math.max(0, Math.round((w / 2 - dx) / 2))
-        ctx.beginPath(); ctx.arc(pts[ix * 2], pts[ix * 2 + 1], 2.2 * fa2 + 0.5, 0, Math.PI * 2); ctx.fill()
-        ctx.beginPath(); ctx.arc(pts[ix2 * 2], pts[ix2 * 2 + 1], 2.2 * fa2 + 0.5, 0, Math.PI * 2); ctx.fill()
       }
     }
   }

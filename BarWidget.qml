@@ -78,7 +78,7 @@ BarWidget {
   }
 
   component Art: Rectangle {
-    width: root.artReady ? Math.round(root.barSize * 0.62) : 0
+    width: root.artReady ? Math.round(root.barSize * 0.78) : 0
     height: width
     radius: Math.max(2, width * 0.22)
     visible: width > 0
@@ -216,8 +216,9 @@ BarWidget {
     readonly property Item page: root.tab === "lyrics" ? lyricsPage : wavesPage
 
     contentWidth: popup.fittedContentWidth(
-      root.tab === "lyrics" && lyricsPage.expanded && popup.screenW > 0
-        ? popup.screenW * 0.30 : Style.space(420))
+      root.tab === "lyrics"
+        ? (lyricsPage.expanded && popup.screenW > 0 ? popup.screenW * 0.30 : Style.space(420))
+        : wavesPage.implicitWidth)
     contentHeight: popup.fittedContentHeight(tabs.height + Style.space(10) + page.implicitHeight)
 
     Item {
