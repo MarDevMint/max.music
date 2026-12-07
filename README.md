@@ -66,7 +66,7 @@ Requires `cava`, `/usr/bin/python3` and ImageMagick (`magick`, for album colors)
 
 ```sh
 omarchy pkg add cava
-git clone git@github.com:MarDevMint/max.music.git ~/.config/omarchy/plugins/max.music
+git clone https://github.com/MarDevMint/max.music.git ~/.config/omarchy/plugins/max.music
 omarchy plugin enable max.music
 omarchy bar move max.music --section center
 ```
