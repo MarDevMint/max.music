@@ -5,7 +5,7 @@
   "version": "1.1.0",
   "author": "m",
   "license": "MIT",
-  "description": "Cava-driven music visualizer with beatjump, synced lyrics, album art and a battery saver. Personal mix of Music Flow, omarchy-cava-widget and omarchy-lyrics (see CREDITS.md).",
+  "description": "Cava-driven music visualizer with beatjump, synced lyrics, album art and a sleep timer. Personal mix of Music Flow, omarchy-cava-widget and omarchy-lyrics (see CREDITS.md).",
   "kinds": [
     "service",
     "bar-widget"
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Max Music",
-    "description": "Left click: panel (Waves / Lyrics). Right click: next effect. Middle: play/pause. Scroll: next/previous.",
+    "description": "Left click: panel (lyrics and settings). Right click: next effect. Middle: play/pause. Scroll: next/previous. Swipe sideways: seek 10 s.",
     "category": "Media",
     "allowMultiple": false,
     "defaultSection": "center"

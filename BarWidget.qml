@@ -4,13 +4,11 @@ import qs.Ui
 import qs.Commons
 
 // max.music bar widget.
-//   left click   : open the panel (Waves / Lyrics tabs)
-//   right click  : next effect
-//   middle click : play / pause
-//   scroll       : next / previous track
-//
-// Battery saver (manual or automatic when unplugged): no cava, no lyrics, no
-// artwork — the bar shows only the song title.
+//   left click       : open the panel (lyrics; gear for settings)
+//   right click      : next effect
+//   middle click     : play / pause
+//   swipe left/right : back / forward 10 s (two fingers; invertible in settings)
+//   scroll up/down   : previous / next track
 BarWidget {
   id: root
   moduleName: "max.music"
@@ -27,21 +25,16 @@ BarWidget {
 
   readonly property bool hasMedia: !!(svc && svc.hasMedia)
   readonly property bool isPlaying: !!(svc && svc.isPlaying)
-  readonly property bool saver: !!(svc && svc.saver)
   readonly property bool demo: !!(svc && svc.demoUntil > 0)
-  readonly property bool showViz: (!!(svc && svc.visualizerEnabled) && !saver) || demo
-  // Title-only placeholder: battery saver, or the visualizer switched off.
-  readonly property bool titleOnly: saver || !showViz
+  readonly property bool showViz: (!!(svc && svc.visualizerEnabled) && isPlaying) || demo
   readonly property string lyricLine: svc && svc.inlineLyrics && !vertical ? svc.currentLine : ""
-  readonly property bool hideTitle: !!(svc && svc.hideTitle)
-  readonly property string artPos: svc && !saver ? svc.albumArt : "off"
+  readonly property string artPos: svc ? svc.albumArt : "off"
   readonly property bool artReady: artPos !== "off" && cover.status === Image.Ready
 
   readonly property color fg: bar ? bar.barForeground : Color.foreground
   readonly property color barBg: bar && bar.barBackground !== undefined ? bar.barBackground : (bar && bar.background !== undefined ? bar.background : Color.background)
-  readonly property color baseColor: svc && svc.colorMode === "text" ? fg : Color.accent
   readonly property color waveColor: svc && svc.albumColor && svc.artColorValid
-    ? readable(svc.artColor, barBg) : baseColor
+    ? readable(svc.artColor, barBg) : Color.accent
 
   // WCAG-ish contrast fix: walk the cover colour's lightness away from the
   // bar background until it reads (>= 3:1), keeping its hue and saturation.
@@ -65,16 +58,17 @@ BarWidget {
   }
 
   property bool popupOpen: false
-  property string tab: "waves"
+  property bool settingsOpen: false
   function close() { popupOpen = false }
 
-  onPopupOpenChanged: syncPanel()
-  onTabChanged: syncPanel()
+  onPopupOpenChanged: { if (!popupOpen) settingsOpen = false; syncPanel() }
   onSvcChanged: syncPanel()
   function syncPanel() {
     if (!svc) return
     svc.panelOpen = popupOpen
-    svc.lyricsTabOpen = popupOpen && tab === "lyrics"
+    svc.lyricsTabOpen = popupOpen
+    // The position poll only runs while playing; read it once for a paused track.
+    if (popupOpen && svc.activePlayer) svc.activePlayer.positionChanged()
   }
   Component.onDestruction: if (svc) { svc.panelOpen = false; svc.lyricsTabOpen = false }
 
@@ -82,12 +76,43 @@ BarWidget {
     target: root.svc
     function onPanelRequested(t) {
       if (t === "") { root.popupOpen = false; return }
-      root.tab = t
       root.popupOpen = true
+      root.settingsOpen = t === "settings"
     }
   }
 
-  visible: hasMedia || demo
+  // One jump per swipe: add up the travel, fire once past the threshold, then
+  // wait for the fingers to rest. A mouse wheel notch (120) fires at once.
+  readonly property int swipeThreshold: 60
+  property real swipeX: 0
+  property real swipeY: 0
+  property bool swipeSpent: false
+  property string jumpText: ""
+  Timer {
+    id: swipeIdle
+    interval: 220
+    onTriggered: { root.swipeX = 0; root.swipeY = 0; root.swipeSpent = false }
+  }
+  Timer { id: jumpHide; interval: 700; onTriggered: root.jumpText = "" }
+
+  function handleWheel(wheel) {
+    if (!svc) return
+    swipeIdle.restart()
+    if (swipeSpent) return
+    // `inverted` = natural scrolling; undo it so the sign follows the fingers.
+    swipeX += wheel.inverted ? wheel.angleDelta.x : -wheel.angleDelta.x
+    swipeY += wheel.angleDelta.y
+    var ax = Math.abs(swipeX), ay = Math.abs(swipeY)
+    if (Math.max(ax, ay) < swipeThreshold) return
+    swipeSpent = true
+    if (ax > ay) {
+      var back = svc.swipeInvert ? swipeX > 0 : swipeX < 0
+      if (svc.seekBy(back ? -10 : 10)) { jumpText = back ? "\u{F0D2A} 10s" : "10s \u{F0D71}"; jumpHide.restart() }
+    } else if (swipeY < 0) svc.next()
+    else svc.previous()
+  }
+
+  visible: (hasMedia && (isPlaying || popupOpen)) || demo
   implicitWidth: visible ? content.implicitWidth + Style.space(12) : 0
   implicitHeight: barSize
 
@@ -123,6 +148,8 @@ BarWidget {
     id: content
     anchors.centerIn: parent
     spacing: Style.space(7)
+    opacity: root.jumpText !== "" ? 0.15 : 1
+    Behavior on opacity { NumberAnimation { duration: Style.duration(120) } }
 
     Art { visible: root.artPos === "left" && root.artReady }
 
@@ -143,28 +170,16 @@ BarWidget {
 
     Art { visible: root.artPos === "right" && root.artReady }
 
-    // Placeholder glyph when the title is hidden.
+    // Nothing else to show (paused, or lyrics-only between lines): a quiet
+    // music glyph keeps the widget clickable.
     Text {
-      visible: root.titleOnly && root.hideTitle
+      visible: !root.showViz && root.lyricLine === ""
       anchors.verticalCenter: parent.verticalCenter
       text: "\u{F075A}"
       textFormat: Text.PlainText
       color: root.isPlaying ? Color.accent : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.55)
       font.family: root.bar ? root.bar.fontFamily : Style.font.family
       font.pixelSize: Style.font.body
-    }
-
-    // Placeholder: just the song title (never the artist).
-    Text {
-      visible: root.titleOnly && !root.hideTitle
-      anchors.verticalCenter: parent.verticalCenter
-      width: Math.min(implicitWidth, root.svc ? root.svc.lyricsWidth : 260)
-      text: root.svc ? root.svc.title : ""
-      textFormat: Text.PlainText
-      elide: Text.ElideRight
-      color: root.isPlaying ? root.fg : Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.55)
-      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-      font.pixelSize: Style.font.bodySmall
     }
 
     // Current lyric line; slides open/closed and cross-fades between lines.
@@ -175,7 +190,7 @@ BarWidget {
       height: root.barSize
       clip: true
       readonly property int maxW: root.svc ? root.svc.lyricsWidth : 260
-      width: root.lyricLine !== "" && !root.titleOnly ? Math.min(maxW, lyricText.implicitWidth) : 0
+      width: root.lyricLine !== "" ? Math.min(maxW, lyricText.implicitWidth) : 0
       Behavior on width { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
 
       // Long lines read like a teleprompter: hold, glide left at a pace that
@@ -269,6 +284,18 @@ BarWidget {
     }
   }
 
+  // Swipe feedback, over the dimmed waves.
+  Text {
+    anchors.centerIn: parent
+    visible: root.jumpText !== ""
+    text: root.jumpText
+    textFormat: Text.PlainText
+    color: Color.accent
+    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+    font.pixelSize: Style.font.bodySmall
+    font.bold: true
+  }
+
   MouseArea {
     anchors.fill: parent
     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
@@ -279,11 +306,7 @@ BarWidget {
       else if (mouse.button === Qt.RightButton) root.svc.cycleMode()
       else root.svc.togglePlaying()
     }
-    onWheel: function(wheel) {
-      if (!root.svc) return
-      if (wheel.angleDelta.y < 0) root.svc.next()
-      else root.svc.previous()
-    }
+    onWheel: function(wheel) { root.handleWheel(wheel) }
   }
 
   // ------------------------------------------------------------- popup --
@@ -295,59 +318,49 @@ BarWidget {
     open: root.popupOpen
     onOpenChanged: if (!open) root.popupOpen = false
 
-    readonly property real maxBody: popup.availableCardHeight > 0
-      ? popup.availableCardHeight * 0.85 - popup.verticalContentInset - tabs.height - Style.space(10)
-      : 0
-    readonly property Item page: root.tab === "lyrics" ? lyricsPage : wavesPage
+    readonly property real wantedBody: Style.space(420)
+    readonly property real bodyHeight: availableCardHeight > 0
+      ? Math.min(wantedBody, availableCardHeight * 0.9 - verticalContentInset - controls.height - Style.space(8))
+      : wantedBody
 
-    contentWidth: popup.fittedContentWidth(
-      root.tab === "lyrics"
-        ? (lyricsPage.expanded && popup.screenW > 0 ? popup.screenW * 0.30 : Style.space(420))
-        : wavesPage.implicitWidth)
-    contentHeight: popup.fittedContentHeight(tabs.height + Style.space(10) + page.implicitHeight)
+    contentWidth: popup.fittedContentWidth(Style.space(400))
+    contentHeight: popup.fittedContentHeight(bodyHeight + Style.space(8) + controls.height)
 
     Item {
       anchors.fill: parent
 
-      ButtonGroup {
-        id: tabs
-        anchors.top: parent.top
-        anchors.left: parent.left
-        foreground: root.fg
-        accent: Color.accent
-        options: [
-          { value: "waves", label: "Waves", icon: "\u{F147D}" },
-          { value: "lyrics", label: "Lyrics", icon: "\u{F0370}" }
-        ]
-        value: root.tab
-        onChanged: function(v) { root.tab = v }
-      }
-
-      WavesPanel {
-        id: wavesPage
-        visible: root.tab === "waves"
-        anchors.top: tabs.bottom
-        anchors.topMargin: Style.space(10)
-        anchors.left: parent.left
-        anchors.right: parent.right
-        height: implicitHeight
-        bar: root.bar
-        service: root.svc
-        maxPanelHeight: popup.maxBody
-      }
-
       LyricsView {
         id: lyricsPage
-        visible: root.tab === "lyrics"
-        anchors.top: tabs.bottom
-        anchors.topMargin: Style.space(10)
+        visible: !root.settingsOpen
+        anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: implicitHeight
+        height: popup.bodyHeight
         bar: root.bar
         service: root.svc
-        active: root.popupOpen && root.tab === "lyrics"
-        maxPanelHeight: popup.maxBody
+        active: root.popupOpen && !root.settingsOpen
+      }
+
+      SettingsPanel {
+        visible: root.settingsOpen
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: popup.bodyHeight
+        bar: root.bar
+        service: root.svc
+        reader: lyricsPage
+      }
+
+      PlayerControls {
+        id: controls
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        bar: root.bar
+        service: root.svc
+        settingsOpen: root.settingsOpen
+        onSettingsToggled: root.settingsOpen = !root.settingsOpen
       }
     }
   }

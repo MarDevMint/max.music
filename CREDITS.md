@@ -41,6 +41,5 @@ license; full texts are in [`licenses/`](licenses/).
 - [Omarchy](https://omarchy.org) / [Quickshell](https://quickshell.org)
 
 ## Original to max.music
-Beatjump onset detection, the Waves settings panel, tabs, title-only battery
-saver (manual / automatic on battery), album art beside the waves, mirror
-effect, fps cap, persistent state, IPC.
+Beatjump onset detection, the settings panel and player controls, swipe to
+seek, sleep timer, album art beside the waves, mirror effect, fps cap, persistent state, IPC.

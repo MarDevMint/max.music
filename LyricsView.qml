@@ -6,21 +6,19 @@ import qs.Commons
 import qs.Ui
 import "Lyrics.js" as Model
 
-// Lyrics tab of the max.music popup. Ported unchanged in spirit from
+// Lyrics reader, the main view of the max.music popup. Ported unchanged in spirit from
 // crmne/omarchy-lyrics (MIT, Carmine Paolino) — see CREDITS.md.
 //
 // Contents of the bar popup. Everything network-facing lives in Service.qml;
 // this file only renders what the service has already loaded.
 //
-// Header and controls are pinned to the top, the source line to the bottom,
-// and the lyrics fill whatever is left.
+// Title on top, the lyrics fill the rest. Timing and text size are in settings.
 Item {
   id: root
 
   property QtObject bar: null
   property QtObject service: null
   property bool active: false
-  property real maxPanelHeight: 0
 
   readonly property string lookupState: service ? service.lookupState : "idle"
   readonly property bool ready: lookupState === "ready"
@@ -48,7 +46,6 @@ Item {
   // the panel has. Touching the size buttons pins it until Auto is pressed.
   property bool fontSizeAuto: true
   property int manualFontSize: 15
-  property bool expanded: false
   property bool preferencesLoaded: false
   // Keeping the sung line in view, until the reader scrolls somewhere else.
   property bool following: true
@@ -69,25 +66,6 @@ Item {
   }
   readonly property int fontSize: fontSizeAuto ? autoFontSize : manualFontSize
   readonly property int gap: Style.space(8)
-  readonly property real compactBodyHeight: Style.space(300)
-  // Lyrics wrap, so their real height is not known until they are laid out.
-  // Estimating from the line count keeps the popup's size out of the text's.
-  readonly property real naturalBodyHeight: Math.max(Style.space(120), lines.length * lineFont.height * 1.6)
-  readonly property real chromeHeight: chrome.implicitHeight + gap * 2
-
-  implicitWidth: Style.space(420)
-  implicitHeight: {
-    var bodyHeight = expanded ? naturalBodyHeight : Math.min(naturalBodyHeight, compactBodyHeight)
-    var wanted = chromeHeight + bodyHeight
-    return maxPanelHeight > 0 ? Math.min(maxPanelHeight, wanted) : wanted
-  }
-
-  FontMetrics {
-    id: lineFont
-    font.family: Style.font.family
-    font.pixelSize: root.fontSize
-  }
-
   function applyPreferences(raw) {
     try {
       var stored = JSON.parse(String(raw || "{}"))
@@ -95,7 +73,6 @@ Item {
       // Files written before Auto existed only ever hold the default size, so
       // they should not be read as somebody having pinned it.
       if (stored.fontSizeAuto !== undefined) fontSizeAuto = stored.fontSizeAuto === true
-      if (stored.expanded !== undefined) expanded = stored.expanded === true
     } catch (error) {
       // A corrupt state file just means defaults.
     }
@@ -106,8 +83,7 @@ Item {
     if (!preferencesLoaded) return
     preferencesFile.setText(JSON.stringify({
       fontSize: manualFontSize,
-      fontSizeAuto: fontSizeAuto,
-      expanded: expanded
+      fontSizeAuto: fontSizeAuto
     }, null, 2) + "\n")
   }
 
@@ -124,12 +100,6 @@ Item {
   function useAutoFontSize() {
     if (fontSizeAuto) return
     fontSizeAuto = true
-    savePreferences()
-  }
-
-  function setExpanded(value) {
-    if (expanded === value) return
-    expanded = value
     savePreferences()
   }
 
@@ -172,7 +142,6 @@ Item {
   // the sung line had been is no longer where it is. Qt.callLater both waits
   // for the new layout and collapses the two into a single scroll.
   onFontSizeChanged: Qt.callLater(scrollToActive)
-  onExpandedChanged: Qt.callLater(scrollToActive)
   onActiveChanged: {
     if (!active) return
     // Coming back to an open panel should land on the line being sung.
@@ -235,8 +204,7 @@ Item {
         id: heading
         anchors.left: albumArt.visible ? albumArt.right : parent.left
         anchors.leftMargin: albumArt.visible ? Style.space(10) : 0
-        anchors.right: headerActions.left
-        anchors.rightMargin: Style.space(8)
+        anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         spacing: Style.space(2)
 
@@ -263,129 +231,11 @@ Item {
         }
       }
 
-      Row {
-        id: headerActions
-        anchors.right: parent.right
-        anchors.verticalCenter: heading.verticalCenter
-        spacing: Style.space(2)
-
-        PanelActionButton {
-          iconText: "\u{F0450}"
-          tooltipText: "Look the lyrics up again"
-          foreground: root.foreground
-          enabled: !!(root.service && root.service.hasMedia)
-          onClicked: if (root.service) root.service.refresh()
-        }
-
-        PanelActionButton {
-          iconText: root.expanded ? "\u{F0294}" : "\u{F0293}"
-          tooltipText: root.expanded ? "Back to the compact reader" : "Give the lyrics more room"
-          foreground: root.expanded ? Color.accent : root.foreground
-          onClicked: root.setExpanded(!root.expanded)
-        }
-      }
-    }
-
-    // Only synced lyrics have anything to follow or to nudge.
-    Item {
-      width: parent.width
-      height: Math.max(timing.implicitHeight, textSize.implicitHeight)
-      visible: root.ready && root.hasSynced
-
-      // Two groups anchored to their own edges. Sizing a spacer between them by
-      // hand is what pushed the text-size buttons off the panel: the row holds
-      // seven items and six gaps, and the arithmetic counted neither correctly.
-      Row {
-        id: timing
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(6)
-
-        PanelActionButton {
-          anchors.verticalCenter: parent.verticalCenter
-          iconText: "\u{F04FE}"
-          tooltipText: root.following ? "Following the song" : "Follow the song again"
-          foreground: root.following ? Color.accent : root.foreground
-          onClicked: {
-            root.following = true
-            root.scrollToActive()
-          }
-        }
-
-        PanelActionButton {
-          anchors.verticalCenter: parent.verticalCenter
-          iconText: "\u{F0374}"
-          tooltipText: "Lyrics run early: hold them back"
-          foreground: root.foreground
-          onClicked: root.nudgeOffset(-0.5)
-        }
-
-        Text {
-          textFormat: Text.PlainText
-          anchors.verticalCenter: parent.verticalCenter
-          width: Style.space(52)
-          horizontalAlignment: Text.AlignHCenter
-          text: {
-            var value = root.service ? root.service.offset : 0
-            if (!value) return "in time"
-            return (value > 0 ? "+" : "") + value.toFixed(1) + "s"
-          }
-          color: root.service && root.service.offset ? root.accent : root.subtle
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-        }
-
-        PanelActionButton {
-          anchors.verticalCenter: parent.verticalCenter
-          iconText: "\u{F0415}"
-          tooltipText: "Lyrics run late: bring them forward"
-          foreground: root.foreground
-          onClicked: root.nudgeOffset(0.5)
-        }
-      }
-
-      // Its own icons rather than a second pair of plus and minus, which read
-      // as more timing controls sitting oddly far from the first pair.
-      Row {
-        id: textSize
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(2)
-
-        PanelActionButton {
-          anchors.verticalCenter: parent.verticalCenter
-          iconText: "\u{F0068}"
-          tooltipText: root.fontSizeAuto
-            ? "Text size follows the panel"
-            : "Let the text size follow the panel again"
-          foreground: root.fontSizeAuto ? Color.accent : root.foreground
-          onClicked: root.useAutoFontSize()
-        }
-
-        PanelActionButton {
-          anchors.verticalCenter: parent.verticalCenter
-          iconText: "\u{F09F3}"
-          tooltipText: "Smaller text"
-          foreground: root.foreground
-          enabled: root.fontSize > root.minFontSize
-          onClicked: root.setFontSize(root.fontSize - 1)
-        }
-
-        PanelActionButton {
-          anchors.verticalCenter: parent.verticalCenter
-          iconText: "\u{F09F4}"
-          tooltipText: "Bigger text"
-          foreground: root.foreground
-          enabled: root.fontSize < root.maxFontSize
-          onClicked: root.setFontSize(root.fontSize + 1)
-        }
-      }
     }
 
     PanelSeparator {
       width: parent.width
       foreground: root.foreground
-      visible: root.ready
     }
   }
 
@@ -407,7 +257,7 @@ Item {
 
     // Scrolling by hand means the reader wants to look elsewhere; following
     // resumes on the button, or when the track changes.
-    onDragStarted: root.following = false
+    onMovementStarted: root.following = false
 
     // Long lyrics run past the panel; a bar makes that visible.
     // Gated on real overflow: AsNeeded compares height to contentHeight, and
@@ -466,6 +316,19 @@ Item {
     }
   }
 
+  // Only offered after the reader scrolled away from the sung line.
+  Button {
+    anchors.horizontalCenter: lyricsList.horizontalCenter
+    anchors.bottom: lyricsList.bottom
+    visible: root.ready && !root.following
+    text: "Follow the song"
+    bordered: true
+    foreground: root.foreground
+    accent: root.accent
+    fontSize: Style.font.caption
+    onClicked: { root.following = true; root.scrollToActive() }
+  }
+
   // --- everything that is not loaded lyrics --------------------------------
 
   Item {
@@ -495,4 +358,15 @@ Item {
     }
   }
 
+  Button {
+    anchors.horizontalCenter: lyricsList.horizontalCenter
+    anchors.bottom: lyricsList.bottom
+    visible: !!(root.service && root.service.hasMedia) && (root.lookupState === "empty" || root.lookupState === "error")
+    text: "Try again"
+    bordered: true
+    foreground: root.foreground
+    accent: root.accent
+    fontSize: Style.font.caption
+    onClicked: root.service.refresh()
+  }
 }

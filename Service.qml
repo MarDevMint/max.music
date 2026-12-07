@@ -2,7 +2,6 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Mpris
-import Quickshell.Services.UPower
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Pipewire
@@ -12,7 +11,7 @@ import "Lyrics.js" as Lyrics
 //
 //  * cava        : audio bands from the default output's MONITOR (what you
 //                  hear), never a microphone. Started only while something
-//                  plays and the visualizer is on; stopped in battery saver.
+//                  plays and the visualizer is on.
 //  * beatjump    : onset detection on the low bands -> beat(strength).
 //  * MPRIS       : active player, transport.
 //  * lyrics      : LRCLIB lookups through bin/lrclib, only when the bar line
@@ -37,32 +36,21 @@ Item {
   readonly property var sensitivities: ["soft", "normal", "hard"]
 
   property string mode: "wave"
-  property bool visualizerEnabled: true    // on/off trigger for the waves
+  readonly property var barViews: ["waves", "lyrics", "both"]
+  property string barView: "both"          // what the bar shows
+  readonly property bool visualizerEnabled: barView !== "lyrics"
   property bool beatEnabled: true
   property string beatSensitivity: "normal"
-  property bool lyricsEnabled: true        // current line inline in the bar
   property string albumArt: "off"          // off | left | right
   property int vizWidth: 84
   property int lyricsWidth: 260
   property int fpsCap: 30                  // 30 (eco) | 60 (smooth)
-  property string colorMode: "accent"      // accent | text
-  property bool batterySaver: false        // manual
-  property bool saverOnBattery: false      // automatic when unplugged
-  property bool hideTitle: false           // title-only placeholder becomes a glyph
+  property bool swipeInvert: false         // flip the seek direction of the swipe
   property string source: "auto"           // auto | player:<identity> | webapp:<appId>
   property bool albumColor: false          // tint waves with the cover's colour
-  property bool pauseWhenHidden: true      // stop drawing under fullscreen / lock
   property real sleepAt: 0                 // epoch ms; 0 = off
   property bool sleepEndOfTrack: false     // pause when the current track ends
   property real offset: 0                  // lyrics timing (s), LyricsView edits it
-
-  readonly property bool onBattery: {
-    if (typeof UPower.onBattery === "boolean") return UPower.onBattery
-    var d = UPower.displayDevice
-    return !!d && d.state === UPowerDeviceState.Discharging
-  }
-  // Effective saver: manual, or automatic on battery.
-  readonly property bool saver: batterySaver || (saverOnBattery && onBattery)
 
   readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/max-music"
   property bool stateLoaded: false
@@ -77,22 +65,19 @@ Item {
       var st = JSON.parse(String(raw || "{}"))
       if (modes.indexOf(st.mode) !== -1) mode = st.mode
       else if (st.mode) mode = "aurora"   // removed effects fall back
-      if (typeof st.visualizer === "boolean") visualizerEnabled = st.visualizer
+      if (barViews.indexOf(st.barView) !== -1) barView = st.barView
+      else if (st.lyrics === false) barView = "waves"          // pre-barView files
+      else if (st.visualizer === false) barView = "lyrics"
       if (typeof st.beat === "boolean") beatEnabled = st.beat
       if (sensitivities.indexOf(st.beatSensitivity) !== -1) beatSensitivity = st.beatSensitivity
-      if (typeof st.lyrics === "boolean") lyricsEnabled = st.lyrics
       if (["off", "left", "right"].indexOf(st.albumArt) !== -1) albumArt = st.albumArt
       if (st.vizWidth !== undefined) vizWidth = clampInt(st.vizWidth, 40, 240, 84)
       if (st.lyricsWidth !== undefined) lyricsWidth = clampInt(st.lyricsWidth, 120, 600, 260)
       if (st.fpsCap === 30 || st.fpsCap === 60) fpsCap = st.fpsCap
-      if (st.colorMode === "accent" || st.colorMode === "text") colorMode = st.colorMode
-      if (typeof st.batterySaver === "boolean") batterySaver = st.batterySaver
-      if (typeof st.saverOnBattery === "boolean") saverOnBattery = st.saverOnBattery
-      if (typeof st.hideTitle === "boolean") hideTitle = st.hideTitle
+      if (typeof st.swipeInvert === "boolean") swipeInvert = st.swipeInvert
       if (typeof st.source === "string" && st.source.length) source = st.source
       if (typeof st.albumColor === "boolean") albumColor = st.albumColor
-      if (typeof st.pauseWhenHidden === "boolean") pauseWhenHidden = st.pauseWhenHidden
-      if (Number(st.sleepAt) > Date.now()) sleepAt = Number(st.sleepAt)
+      if (Number(st.sleepAt) > Date.now()) { sleepAt = Number(st.sleepAt); sleepChoice = "" }
       if (st.offset !== undefined && isFinite(Number(st.offset))) offset = Number(st.offset)
     } catch (e) {}
     stateLoaded = true
@@ -108,14 +93,13 @@ Item {
     id: saveDebounce
     interval: 400
     onTriggered: stateFile.setText(JSON.stringify({
-      mode: root.mode, visualizer: root.visualizerEnabled,
+      mode: root.mode, barView: root.barView,
       beat: root.beatEnabled, beatSensitivity: root.beatSensitivity,
-      lyrics: root.lyricsEnabled, albumArt: root.albumArt,
+      albumArt: root.albumArt,
       vizWidth: root.vizWidth, lyricsWidth: root.lyricsWidth,
-      fpsCap: root.fpsCap, colorMode: root.colorMode,
-      batterySaver: root.batterySaver, saverOnBattery: root.saverOnBattery,
-      hideTitle: root.hideTitle, source: root.source,
-      albumColor: root.albumColor, pauseWhenHidden: root.pauseWhenHidden,
+      fpsCap: root.fpsCap, source: root.source,
+      albumColor: root.albumColor,
+      swipeInvert: root.swipeInvert,
       sleepAt: root.sleepAt,
       offset: root.offset
     }, null, 2) + "\n")
@@ -128,10 +112,8 @@ Item {
     saveState()
   }
 
-  function toggleLyrics() { set("lyricsEnabled", !lyricsEnabled) }
   function toggleBeat() { set("beatEnabled", !beatEnabled) }
-  function toggleVisualizer() { set("visualizerEnabled", !visualizerEnabled) }
-  function toggleSaver() { set("batterySaver", !batterySaver) }
+  function cycleView() { set("barView", barViews[(barViews.indexOf(barView) + 1) % barViews.length]) }
   function cycleMode() { set("mode", modes[(modes.indexOf(mode) + 1) % modes.length]) }
 
   onOffsetChanged: saveState()
@@ -298,6 +280,18 @@ Item {
   function next() { if (activePlayer && activePlayer.canGoNext) activePlayer.next() }
   function previous() { if (activePlayer && activePlayer.canGoPrevious) activePlayer.previous() }
 
+  readonly property bool canSeek: !!(activePlayer && activePlayer.canSeek && activePlayer.positionSupported)
+  // Relative jump in seconds (negative = back). Any MPRIS player that can seek.
+  function seekBy(seconds) {
+    if (!canSeek) return false
+    activePlayer.positionChanged()
+    var to = Math.max(0, Number(activePlayer.position || 0) + seconds)
+    if (trackLength > 0) to = Math.min(to, Math.max(0, trackLength - 1))
+    activePlayer.position = to
+    activePlayer.positionChanged()
+    return true
+  }
+
   // ================================================================ cava ==
 
   readonly property string runtimeDir: {
@@ -317,7 +311,7 @@ Item {
 
   // CPU: cava only exists while it can be seen and something is playing.
   // A grace period keeps pause/skip from bouncing the process.
-  readonly property bool cavaWanted: visualizerEnabled && !saver && isPlaying && !hiddenPause
+  readonly property bool cavaWanted: visualizerEnabled && isPlaying && !hiddenPause
   property bool cavaActive: false
   onCavaWantedChanged: {
     if (cavaWanted) { cavaStopGrace.stop(); if (!cavaActive) { cavaActive = true; startCava() } }
@@ -491,7 +485,7 @@ Item {
   // Panel tabs register what they need while open.
   property bool panelOpen: false
   property bool lyricsTabOpen: false
-  readonly property bool inlineLyrics: lyricsEnabled && !saver
+  readonly property bool inlineLyrics: barView !== "waves"
   readonly property bool lyricsWanted: inlineLyrics || lyricsTabOpen
 
   readonly property string helperPath: {
@@ -654,7 +648,7 @@ Item {
   Artwork {
     id: artwork
     url: root.artUrl
-    active: root.panelOpen || ((root.albumArt !== "off" || root.albumColor) && !root.saver)
+    active: root.panelOpen || (root.albumArt !== "off" || root.albumColor)
   }
   readonly property string artSource: artwork.source
 
@@ -669,13 +663,13 @@ Item {
   // is polled (5 s) only while the waves would otherwise be running.
   readonly property bool fullscreenActive: !!(Hyprland.focusedWorkspace && Hyprland.focusedWorkspace.hasFullscreen)
   property bool screenLocked: false
-  readonly property bool hiddenPause: pauseWhenHidden && (fullscreenActive || screenLocked)
+  readonly property bool hiddenPause: fullscreenActive || screenLocked
 
   Timer {
     interval: 5000
     repeat: true
     triggeredOnStart: true
-    running: root.pauseWhenHidden && root.visualizerEnabled && !root.saver && root.isPlaying
+    running: root.visualizerEnabled && root.isPlaying
     onTriggered: if (!lockProbe.running) lockProbe.running = true
     onRunningChanged: if (!running) root.screenLocked = false
   }
@@ -782,11 +776,15 @@ Item {
     onTriggered: {
       root.now = Date.now()
       var left = root.sleepAt > 0 ? root.sleepAt - root.now : -1
-      if (root.sleepEndOfTrack && root.activePlayer && root.trackLength > 0) {
+      if (root.sleepEndOfTrack) {
+        // No known length (stream, window title): nothing to count down.
+        if (!root.activePlayer || root.trackLength <= 0) return
         root.activePlayer.positionChanged()
         left = (root.trackLength - root.position) * 1000
       }
       if (left < 0 && !root.sleepEndOfTrack) return
+      // Seeking back out of the last 20 s gives the volume back.
+      if (left > root.fadeMs) root.cancelFade()
       if (left <= root.fadeMs && root.isPlaying && root.sink && root.sink.audio) {
         if (root.fadeFrom < 0) root.fadeFrom = root.sink.audio.volume
         root.sink.audio.volume = root.fadeFrom * Math.max(0, left / root.fadeMs)
@@ -830,25 +828,24 @@ Item {
   IpcHandler {
     target: "max.music"
 
-    function openPanel(tab: string): string { root.panelRequested(tab === "lyrics" ? "lyrics" : "waves"); return "ok" }
+    function openPanel(tab: string): string { root.panelRequested(tab === "settings" ? "settings" : "lyrics"); return "ok" }
     function closePanel(): string { root.panelRequested(""); return "ok" }
     function sleep(minutes: int): string { root.setSleep(minutes); return minutes > 0 ? "sleeping in " + minutes + " min" : "off" }
     function demo(seconds: int): string { root.demoT = 0; root.demoUntil = Date.now() + Math.max(1, Math.min(60, seconds)) * 1000; return "ok" }
 
     // omarchy-shell max.music setOption albumArt '"left"'   (value is JSON)
     function setOption(key: string, json: string): string {
-      var allowed = ["mode", "visualizerEnabled", "beatEnabled", "beatSensitivity", "lyricsEnabled",
-                     "albumArt", "vizWidth", "lyricsWidth", "fpsCap", "colorMode",
-                     "batterySaver", "saverOnBattery", "offset", "hideTitle", "source", "albumColor", "pauseWhenHidden"]
+      var allowed = ["mode", "barView", "beatEnabled", "beatSensitivity",
+                     "albumArt", "vizWidth", "lyricsWidth", "fpsCap", "offset", "source", "albumColor", "swipeInvert"]
       if (allowed.indexOf(key) === -1) return "unknown option"
+      if (key === "barView" && root.barViews.indexOf(json.replace(/"/g, "")) === -1) return "waves, lyrics or both"
       try { root.set(key, JSON.parse(json)) } catch (e) { return "bad json" }
       return "ok"
     }
 
-    function toggleLyrics(): string { root.toggleLyrics(); return root.lyricsEnabled ? "on" : "off" }
     function toggleBeat(): string { root.toggleBeat(); return root.beatEnabled ? "on" : "off" }
-    function toggleVisualizer(): string { root.toggleVisualizer(); return root.visualizerEnabled ? "on" : "off" }
-    function toggleSaver(): string { root.toggleSaver(); return root.batterySaver ? "on" : "off" }
+    function nextView(): string { root.cycleView(); return root.barView }
+    function seek(seconds: int): string { return root.seekBy(seconds) ? "ok" : "cannot seek" }
     function nextMode(): string { root.cycleMode(); return root.mode }
 
     function status(): string {
@@ -860,10 +857,10 @@ Item {
         sleepIn: Math.round(root.sleepRemaining / 1000), sleepEndOfTrack: root.sleepEndOfTrack,
         sources: root.availableSources.map(function(o) { return o.value }),
         playing: root.isPlaying, audible: root.audible,
-        cava: cavaProc.running, saver: root.saver, onBattery: root.onBattery,
-        mode: root.mode, visualizer: root.visualizerEnabled,
+        cava: cavaProc.running, canSeek: root.canSeek,
+        mode: root.mode, barView: root.barView,
         beat: root.beatEnabled, sensitivity: root.beatSensitivity, beats: root.beatCount,
-        lyricsEnabled: root.lyricsEnabled, lyrics: root.lookupState, synced: root.hasSynced,
+        lyrics: root.lookupState, synced: root.hasSynced,
         line: root.currentLine, title: root.title, artist: root.artist,
         position: Math.round(root.position * 10) / 10
       })
